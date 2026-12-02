@@ -28,6 +28,7 @@ use crate::{
 
 mod accepted;
 mod html;
+mod moves;
 mod progress;
 mod results_cache;
 mod skipped;
@@ -148,6 +149,12 @@ fn run_crater_and_save_results(args: &CiArgs) -> Result<(), Error> {
             results_cache.delete_all();
         }
     }
+
+    // a repo that moved (same revision, new URL) keeps its checkout and results
+    let prev_sources: BTreeMap<PathBuf, String> =
+        load_json_if_exists_else_default(&args.out_dir.join(SOURCES_FILE))?;
+    let moves = moves::find(&cache_dir, &prev_sources, &inputs.sources);
+    moves::apply(&cache_dir, &moves, results_cache.as_ref());
 
     let out_file = result_path_for_current_date();
     let out_path = args.out_dir.join(&out_file);

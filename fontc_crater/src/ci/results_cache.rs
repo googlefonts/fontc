@@ -202,6 +202,47 @@ impl ResultsCache {
         }
     }
 
+    /// Move the results cached for a checkout that moved (see `moves`).
+    ///
+    /// Both are paths relative to `source_cache`. The keys of the moved
+    /// results name the checkout in ttx_diff's arguments, so they are updated
+    /// too; otherwise none of them would match again.
+    pub fn move_repo(&self, source_cache: &Path, from: &Path, to: &Path) {
+        let (from_dir, to_dir) = (
+            self.base_results_cache_dir.join(from),
+            self.base_results_cache_dir.join(to),
+        );
+        if !from_dir.is_dir() || to_dir.exists() {
+            return;
+        }
+        if let Err(e) = super::moves::rename(&from_dir, &to_dir) {
+            log::warn!(
+                "failed to move cached results for {}: '{e}'",
+                from.display()
+            );
+            return;
+        }
+        let (old, new) = (source_cache.join(from), source_cache.join(to));
+        let mut n_moved = 0;
+        for path in files_named(&to_dir, RESULT_FILE) {
+            let Ok(mut run) = crate::try_read_json::<CachedRun>(&path) else {
+                continue;
+            };
+            if let Some(key) = &mut run.key {
+                for arg in &mut key.ttx_diff_args {
+                    if let Ok(rest) = Path::new(arg.as_str()).strip_prefix(&old) {
+                        *arg = new.join(rest).to_string_lossy().into_owned();
+                    }
+                }
+            }
+            match crate::try_write_json(&run, &path) {
+                Ok(()) => n_moved += 1,
+                Err(e) => log::warn!("failed to update {}: '{e}'", path.display()),
+            }
+        }
+        log::info!("moved {n_moved} cached results to {}", to.display());
+    }
+
     /// Copy files generated from a previous run into the permanent cache.
     pub fn save_built_files_to_cache(&self, target: &Target, build_dir: &Path) {
         let target_cache_dir = target.cache_dir(&self.base_results_cache_dir);
@@ -222,6 +263,25 @@ pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
     Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Every file called `name` in `dir` or below it.
+fn files_named(dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut to_visit = vec![dir.to_path_buf()];
+    while let Some(dir) = to_visit.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for path in entries.flatten().map(|entry| entry.path()) {
+            if path.is_dir() {
+                to_visit.push(path);
+            } else if path.file_name().is_some_and(|file| file == name) {
+                found.push(path);
+            }
+        }
+    }
+    found
 }
 
 /// Copy whatever fontmake left in `from_dir`, skipping any files the
@@ -542,5 +602,50 @@ mod tests {
         assert!(cache.load_result(&target).is_some());
         cache.delete_all();
         assert!(cache.load_result(&target).is_none());
+    }
+
+    #[test]
+    fn moved_repo_keeps_its_results() {
+        let tempdir = tempfile::tempdir().unwrap();
+        let source_cache = tempdir.path();
+        let cache = ResultsCache::in_dir(source_cache);
+        let at = |repo| {
+            Target::new(
+                repo,
+                "0123456789",
+                "sources/config.yaml",
+                false,
+                "Font.glyphs",
+            )
+        };
+        let key_at = |target: &Target| ResultKey {
+            ttx_diff_args: vec![
+                "--compare".into(),
+                "default".into(),
+                target
+                    .source_path(source_cache)
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            ..test_key()
+        };
+        let (old, new) = (at("designer/derp"), at("googlefonts/derp"));
+        let build_dir = tempdir.path().join("build");
+        std::fs::create_dir_all(&build_dir).unwrap();
+        std::fs::write(build_dir.join(FONT_FILE), b"font").unwrap();
+        cache.save_built_files_to_cache(&old, &build_dir);
+        cache.save_result(
+            &old,
+            key_at(&old),
+            Some("abc123".into()),
+            &RunResult::Success(DiffOutput::Identical),
+        );
+
+        cache.move_repo(source_cache, &old.repo_dir(), &new.repo_dir());
+
+        assert!(cache.load_result(&old).is_none());
+        assert_eq!(cache.fontmake_output(&new), Some(FontmakeOutput::Font));
+        let loaded = cache.load_result(&new).expect("moved with its repo");
+        assert!(loaded.has_key(&key_at(&new)));
     }
 }
