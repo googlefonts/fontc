@@ -77,6 +77,14 @@ impl Target {
         &self.id
     }
 
+    /// This target without its repo: what stays the same when the repo moves
+    /// (is forked into another organization, say) and the revision does not.
+    pub(crate) fn without_repo(&self) -> Self {
+        let mut target = self.clone();
+        target.id.repo = PathBuf::new();
+        target
+    }
+
     pub(crate) fn sha(&self) -> &str {
         &self.sha
     }
