@@ -233,6 +233,31 @@ impl ContextualLookupBuilder<SubstitutionLookup> {
         id
     }
 
+    pub(crate) fn add_anon_gsub_type_3(
+        &mut self,
+        target: GlyphId16,
+        alternates: Vec<GlyphId16>,
+    ) -> LookupId {
+        let (lookup, id) = self.find_or_create_anon_lookup(
+            // Inserting an existing target would overwrite the alternates
+            // referenced by the earlier contextual rule.
+            |existing| match existing {
+                SubstitutionLookup::Alternate(lookup) => lookup
+                    .subtables
+                    .iter()
+                    .all(|subtable| subtable.iter().all(|(glyph, _)| *glyph != target)),
+                _ => false,
+            },
+            |flags, mark_set| SubstitutionLookup::Alternate(LookupBuilder::new(flags, mark_set)),
+        );
+
+        let SubstitutionLookup::Alternate(lookup) = lookup else {
+            unreachable!("per logic above we only return this variant");
+        };
+        lookup.last_mut().unwrap().insert(target, alternates);
+        id
+    }
+
     pub(crate) fn add_anon_gsub_type_4(
         &mut self,
         targets: Vec<Vec<GlyphId16>>,

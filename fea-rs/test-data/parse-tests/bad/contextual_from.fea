@@ -1,4 +1,3 @@
 feature nono {
-    # 'from' is not supported in contextual rules
-    sub a b' c from [d e];
+    sub a b' c from d;
 } nono;

@@ -30,17 +30,10 @@ use write_fonts::{
 use super::FEA_FILTER_TESTS;
 
 static IGNORED_TESTS: &[&str] = &[
-    // ## tests with unofficial syntax extensiosn we haven't implemented yet ## //
-    "AlternateChained.fea",
-    "GSUB_6.fea",
-    //
     // ## tests that should be revisited ## //
     //
     // includes syntax that is (i think) useless, and should at least be a warning
     "GSUB_8.fea",
-    // ## new in fonttools 4.62.1, not yet supported ##
-    // inline alternate subst in contextual rules (see #1925)
-    "contextual_merge_alternate.fea",
 ];
 
 /// An environment variable that can be set to specify where to write generated files.
