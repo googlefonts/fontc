@@ -961,6 +961,23 @@ impl Gsub6 {
     pub(crate) fn inline_rule(&self) -> Option<InlineSubRule> {
         self.iter().find_map(InlineSubRule::cast)
     }
+
+    pub(crate) fn standalone_alternates(&self) -> Option<GlyphClass> {
+        // A mark alone does not make an alternate contextual in feaLib.
+        if self.backtrack().items().next().is_none() && self.lookahead().items().next().is_none() {
+            self.inline_rule().and_then(|rule| rule.alternates())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn lookup_kind(&self) -> Kind {
+        if self.standalone_alternates().is_some() {
+            Kind::GsubType3
+        } else {
+            Kind::GsubType6
+        }
+    }
 }
 
 impl Gsub8 {
@@ -1009,6 +1026,11 @@ impl InputItem {
 }
 
 impl InlineSubRule {
+    pub(crate) fn alternates(&self) -> Option<GlyphClass> {
+        self.find_token(Kind::FromKw)?;
+        Some(self.replacement_class().unwrap())
+    }
+
     pub(crate) fn replacement_class(&self) -> Option<GlyphClass> {
         self.iter().find_map(GlyphClass::cast)
     }

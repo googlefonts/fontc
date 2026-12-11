@@ -1,0 +1,5 @@
+error: alternate substitution requires exactly one marked glyph
+in ./test-data/compile-tests/mini-latin/bad/inline_alternate_target.fea at 2:8
+  | 
+2 |     sub [a b]' comma from [x y];
+  |         ^^^^^^^

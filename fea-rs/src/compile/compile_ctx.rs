@@ -630,6 +630,19 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
         lookup.add_gsub_type_3(target, alts.iter().collect());
     }
 
+    fn resolve_inline_alternate_target(&mut self, node: &typed::Gsub6) -> Option<GlyphId16> {
+        let input = node.input();
+        let target = input.items().next().unwrap().target();
+        let glyph = self.resolve_glyph_or_class(&target).single_glyph();
+        if glyph.is_none() {
+            self.error(
+                input.range(),
+                "alternate substitution requires exactly one marked glyph",
+            );
+        }
+        glyph
+    }
+
     fn add_ligature_sub(&mut self, node: &typed::Gsub4) {
         let target = node
             .target()
@@ -653,15 +666,39 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     fn add_contextual_sub(&mut self, node: &typed::Gsub6) {
         let backtrack = self.resolve_backtrack_sequence(node.backtrack().items());
         let lookahead = self.resolve_lookahead_sequence(node.lookahead().items());
-        if let Some(rule) = node.inline_rule().filter(|rule| {
-            node.input().items().nth(1).is_none()
+        let inline_rule = node.inline_rule();
+        let inline_alternate = if let Some(alternates) = inline_rule
+            .as_ref()
+            .and_then(typed::InlineSubRule::alternates)
+        {
+            let Some(glyph) = self.resolve_inline_alternate_target(node) else {
+                return;
+            };
+            let alternates = self.resolve_glyph_class(&alternates).iter().collect();
+            let kind = node.lookup_kind();
+            let lookup = self.ensure_current_lookup_type(kind, node.range());
+            if kind == Kind::GsubType3 {
+                lookup.add_gsub_type_3(glyph, alternates);
+                return;
+            }
+            Some(
+                lookup
+                    .as_gsub_contextual()
+                    .add_anon_gsub_type_3(glyph, alternates),
+            )
+        } else {
+            None
+        };
+        if let Some(rule) = inline_rule.as_ref().filter(|rule| {
+            inline_alternate.is_none()
+                && node.input().items().nth(1).is_none()
                 && (rule.null().is_some() || rule.replacements().count() != 1)
         }) {
-            self.add_contextual_multiple_sub(node, &rule, backtrack, lookahead);
+            self.add_contextual_multiple_sub(node, rule, backtrack, lookahead);
             return;
         }
-        // does this have an inline rule?
-        let mut inline = node.inline_rule().and_then(|rule| {
+        let mut inline = inline_alternate.or_else(|| {
+            let rule = inline_rule?;
             let input = node.input();
             if input.items().nth(1).is_some() {
                 // more than one input: this is a ligature rule
@@ -1404,6 +1441,12 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
             } else if let Some(node) = typed::Gsub3::cast(item) {
                 let target = self.resolve_glyph(&node.target());
                 let alts = self.resolve_glyph_class(&node.alternates());
+                aalt.extend(std::iter::repeat(target).zip(alts.iter()));
+            } else if let Some(node) = typed::Gsub6::cast(item)
+                && let Some(alternates) = node.standalone_alternates()
+                && let Some(target) = self.resolve_inline_alternate_target(&node)
+            {
+                let alts = self.resolve_glyph_class(&alternates);
                 aalt.extend(std::iter::repeat(target).zip(alts.iter()));
             } else if let Some(feature) = typed::FeatureRef::cast(item) {
                 aalt.add_feature_reference(feature.feature().to_raw());

@@ -179,10 +179,18 @@ pub(crate) fn reparse_contextual_sub_rule(rewriter: &mut ReparseCtx) -> Kind {
                 eat_glyph_or_glyph_class(rewriter);
             }
         });
-    }
-    if rewriter.matches(0, Kind::FromKw) {
-        rewriter.err_and_bump("alternate substition rules cannot be specified inline");
-        eat_glyph_or_glyph_class(rewriter);
+    } else if rule_type == Kind::GsubType6 && rewriter.matches(0, Kind::FromKw) {
+        rewriter.in_node(Kind::InlineSubNode, |rewriter| {
+            rewriter.expect(Kind::FromKw);
+            if matches!(
+                rewriter.nth_kind(0),
+                Kind::GlyphClass | Kind::NamedGlyphClass
+            ) {
+                rewriter.eat_any();
+            } else {
+                rewriter.err_and_bump("expected alternate glyph class");
+            }
+        });
     }
     rewriter.expect_semi_and_nothing_else();
     rule_type
