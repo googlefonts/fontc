@@ -735,19 +735,23 @@ mod tests {
 
     #[test]
     fn masters_with_unmergeable_fea_are_rejected() {
-        // GSUB cannot vary: only the GsubBold master has a liga feature, so
-        // there is nothing sensible to merge and the BE must say so.
+        // GsubBold is listed first in the designspace but is master 2 in
+        // the merge, after the two masters that share the default FEA.
         let mut result =
             TestCompile::new("variable_fea/VarFeaGsubMismatch.designspace", |options| {
                 options
             });
         let error = result.run_expect_err();
-        let Error::Backend(fontbe::error::Error::FeaMergeError(merge_error)) = &error else {
-            panic!("expected a merge error, got {error:?}");
-        };
+        let fea_dir = testdata_dir().join("variable_fea");
+        let bold = fea_dir.join("VarFea-GsubBold.ufo").join("features.fea");
+        let regular = fea_dir.join("VarFea-Regular.ufo").join("features.fea");
         assert_eq!(
-            merge_error.to_string(),
-            "master 1: GSUB lookups differ from the default master"
+            error.display_with_causes().to_string(),
+            format!(
+                "failed to merge the masters' features: master 2: GSUB lookups differ from the default master\n  master 2 feature source: {}\n  master 0 (default) feature source: {}",
+                bold.display(),
+                regular.display(),
+            )
         );
     }
 

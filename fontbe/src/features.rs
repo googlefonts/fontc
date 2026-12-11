@@ -16,8 +16,8 @@ use ordered_float::OrderedFloat;
 use fea_rs::{
     DiagnosticSet, GlyphMap, Opts, ParseTree,
     compile::{
-        Compilation, FeatureBuilder, FeatureProvider, NopFeatureProvider, PendingCompilation,
-        PendingLookup, VariationInfo, error::CompilerError,
+        Compilation, FeatureBuilder, FeatureProvider, MergeError, NopFeatureProvider,
+        PendingCompilation, PendingLookup, VariationInfo, error::CompilerError,
     },
     parse::{FileSystemResolver, SourceLoadError, SourceResolver},
     typed::{AstNode, LanguageSystem},
@@ -421,8 +421,13 @@ impl FeatureCompilationWork {
     ) -> Result<Compilation, Error> {
         let opts = Opts::new().compile_debg(compile_debg);
         let masters = master_compilations(features, asts, static_metadata, &marks.glyphmap, &opts)?;
+        let (compilations, sources): (Vec<_>, Vec<_>) = masters
+            .into_iter()
+            .map(|master| ((master.location, master.pending), master.source))
+            .unzip();
         let var_info = FeaVariationInfo::new(static_metadata);
-        let merged = fea_rs::compile::merge(masters, &var_info)?;
+        let merged = fea_rs::compile::merge(compilations, &var_info)
+            .map_err(|error| merge_error_with_sources(error, &sources))?;
 
         let feature_writer =
             self.feature_writer(static_metadata, glyph_order, kerns, marks, plan)?;
@@ -465,6 +470,27 @@ impl FeatureCompilationWork {
     }
 }
 
+fn merge_error_with_sources(error: MergeError, sources: &[&FeaturesSource]) -> Error {
+    let master_sources = error
+        .master_indices()
+        .filter_map(|index| sources.get(index).map(|source| (index, source.to_string())))
+        .collect::<Vec<_>>();
+    if master_sources.is_empty() {
+        error.into()
+    } else {
+        Error::FeaMergeErrorWithSources {
+            error,
+            master_sources,
+        }
+    }
+}
+
+struct MasterCompilation<'a> {
+    location: NormalizedLocation,
+    pending: PendingCompilation,
+    source: &'a FeaturesSource,
+}
+
 /// Compile each master's FEA into the pre-build state that [`merge`] consumes.
 ///
 /// The masters that share a source each get their own compilation of it: the
@@ -473,13 +499,13 @@ impl FeatureCompilationWork {
 /// comes first, as `merge` requires.
 ///
 /// [`merge`]: fea_rs::compile::merge
-fn master_compilations(
-    features: &FeatureSources,
+fn master_compilations<'a>(
+    features: &'a FeatureSources,
     asts: &HashMap<FeaSourceIdx, Arc<FeaFirstPassOutput>>,
     static_metadata: &StaticMetadata,
     glyph_map: &GlyphMap,
     opts: &Opts,
-) -> Result<Vec<(NormalizedLocation, PendingCompilation)>, Error> {
+) -> Result<Vec<MasterCompilation<'a>>, Error> {
     let mut masters = Vec::new();
     for (idx, master) in features.iter().enumerate() {
         // a source with no master is font-wide (a .glyphs file); we only get
@@ -506,7 +532,11 @@ fn master_compilations(
                     |errors| Error::FeaCompileError(CompilerError::CompilationFail(errors)),
                 )?;
             log_fea_warnings("compilation", &warnings);
-            masters.push((location, pending));
+            masters.push(MasterCompilation {
+                location,
+                pending,
+                source: &master.source,
+            });
         }
     }
 
@@ -515,7 +545,7 @@ fn master_compilations(
         .subset_axes(&static_metadata.axes);
     let Some(default) = masters
         .iter()
-        .position(|(location, _)| *location == default_location)
+        .position(|master| master.location == default_location)
     else {
         return Err(Error::VariableFeaNoDefaultMaster(features.n_sources()));
     };
@@ -947,10 +977,10 @@ mod tests {
 
     use fea_rs::compile::VariationInfo;
     use fontdrasil::{
-        coords::{CoordConverter, NormalizedCoord, UserCoord},
+        coords::{CoordConverter, DesignLocation, NormalizedCoord, UserCoord},
         types::Axis,
     };
-    use fontir::ir::StaticMetadata;
+    use fontir::ir::{MasterFeaSource, StaticMetadata};
 
     use super::*;
 
@@ -992,6 +1022,52 @@ mod tests {
                 && axis_coords.peak_coord.to_f32() == 0.0
                 && axis_coords.end_coord.to_f32() == 0.0
         })
+    }
+
+    #[test]
+    fn feature_sources_follow_the_default_master_swap() {
+        let static_metadata = weight_variable_static_metadata();
+        let glyph_map = GlyphMap::new([".notdef"]).unwrap();
+        let asts = [0, 1]
+            .into_iter()
+            .map(|idx| {
+                let ast = parse_fea("languagesystem DFLT dflt;");
+                let mut first_pass = FeaFirstPassOutput::for_test(ast, &glyph_map).unwrap();
+                first_pass.idx = idx;
+                (idx, Arc::new(first_pass))
+            })
+            .collect();
+        let features = FeatureSources::new(vec![
+            MasterFeaSource {
+                source: FeaturesSource::from_file("bold.fea".into(), None),
+                locations: vec![DesignLocation::for_pos(&[("wght", 700.0)])],
+            },
+            MasterFeaSource {
+                source: FeaturesSource::from_file("regular.fea".into(), None),
+                locations: vec![DesignLocation::for_pos(&[("wght", 400.0)])],
+            },
+        ]);
+
+        let masters =
+            master_compilations(&features, &asts, &static_metadata, &glyph_map, &Opts::new())
+                .unwrap();
+        let sources: Vec<_> = masters
+            .into_iter()
+            .map(|master| (master.location, master.source.to_string()))
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                (
+                    NormalizedLocation::for_pos(&[("wght", 0.0)]),
+                    "regular.fea".to_owned()
+                ),
+                (
+                    NormalizedLocation::for_pos(&[("wght", 1.0)]),
+                    "bold.fea".to_owned()
+                ),
+            ]
+        );
     }
 
     #[test]

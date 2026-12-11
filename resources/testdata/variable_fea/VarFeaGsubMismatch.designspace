@@ -4,6 +4,11 @@
     <axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/>
   </axes>
   <sources>
+    <source filename="VarFea-GsubBold.ufo" name="GsubBold" familyname="VarFea" stylename="GsubBold">
+      <location>
+        <dimension name="Weight" xvalue="700"/>
+      </location>
+    </source>
     <source filename="VarFea-Regular.ufo" name="Regular" familyname="VarFea" stylename="Regular">
       <lib copy="1"/>
       <groups copy="1"/>
@@ -12,9 +17,9 @@
         <dimension name="Weight" xvalue="400"/>
       </location>
     </source>
-    <source filename="VarFea-GsubBold.ufo" name="GsubBold" familyname="VarFea" stylename="GsubBold">
+    <source filename="VarFea-Regular.ufo" name="Intermediate" familyname="VarFea" stylename="Intermediate">
       <location>
-        <dimension name="Weight" xvalue="700"/>
+        <dimension name="Weight" xvalue="550"/>
       </location>
     </source>
   </sources>
