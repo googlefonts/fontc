@@ -235,12 +235,16 @@ fn make_html(
         _ => html!(),
     };
 
-    let weird_failures = format_repo_failures(repo_failures);
-    let surprises = format_surprises(&accepted.surprises(current));
+    let lists = format_repo_failures(repo_failures)
+        .into_iter()
+        .chain(format_surprises(&accepted.surprises(current)))
+        .chain(format_skip_warnings(skipped))
+        .chain(
+            prev.into_iter()
+                .flat_map(|prev| format_added_and_removed(prev, current)),
+        )
+        .collect::<Vec<_>>();
     let skipped = format_skipped(skipped);
-    let added_and_removed = prev
-        .map(|prev| format_added_and_removed(prev, current))
-        .unwrap_or_default();
 
     let script = PreEscaped(
         "
@@ -355,14 +359,25 @@ fn make_html(
                     {a href = "#fontmake-failures" { "fontmake only" } }
                     ", "
                     {a href = "#both-failures" { "both compilers" } }
-                    ", or "
+                    ", "
                     {a href = "#accepted-failures" { "accepted failures" } }
+                    ", or "
+                    {a href = "#skipped" { "skipped configs" } }
                 }
-                (weird_failures)
-                (surprises)
-                (skipped)
-                (added_and_removed)
+                @if !lists.is_empty() {
+                    h3 { "Run notes" }
+                    ul.list_links {
+                        @for list in &lists {
+                            li { a href = (format!("#{}", list.id)) { (list.title) } }
+                        }
+                    }
+                }
                 (detailed_report)
+                @for list in &lists {
+                    h4 id = (list.id) { (list.title) }
+                    (list.items)
+                }
+                (skipped)
             }
             (raw_modal)
         }
@@ -1217,10 +1232,17 @@ fn format_accepted_reason(accepted: &AcceptedFailure) -> Markup {
     }
 }
 
+/// A list linked from the top of the report and shown after the results.
+struct ListSection {
+    id: &'static str,
+    title: String,
+    items: Markup,
+}
+
 // accepted failures that passed, failed differently, or weren't run
-fn format_surprises(surprises: &[(&TargetId, &AcceptedFailure, Surprise)]) -> Markup {
+fn format_surprises(surprises: &[(&TargetId, &AcceptedFailure, Surprise)]) -> Option<ListSection> {
     if surprises.is_empty() {
-        return Default::default();
+        return None;
     }
     let describe = |surprise: &Surprise| match surprise {
         Surprise::Passed => "it compiled".to_string(),
@@ -1234,9 +1256,10 @@ fn format_surprises(surprises: &[(&TargetId, &AcceptedFailure, Surprise)]) -> Ma
         Surprise::FailedDifferently(DiffError::Other(_)) => "it hit some other error".to_string(),
         Surprise::NotRun => "it was not in this run".to_string(),
     };
-    html! {
-        div.surprises {
-            h4 { (surprises.len()) " accepted failures have changed" }
+    Some(ListSection {
+        id: "surprises",
+        title: format!("{} accepted failures have changed", surprises.len()),
+        items: html! {
             ul {
                 @for (target, accepted, surprise) in surprises {
                     li {
@@ -1245,19 +1268,19 @@ fn format_surprises(surprises: &[(&TargetId, &AcceptedFailure, Surprise)]) -> Ma
                     }
                 }
             }
-        }
-    }
+        },
+    })
 }
 
 // failures that result from us not being able to access a repo in the target list
-fn format_repo_failures(failures: &BTreeMap<String, String>) -> Markup {
+fn format_repo_failures(failures: &BTreeMap<String, String>) -> Option<ListSection> {
     if failures.is_empty() {
-        return Default::default();
+        return None;
     }
-
-    html! {
-        div.repo_failures {
-            h4 { "failed to find targets for " (failures.len()) " repos" }
+    Some(ListSection {
+        id: "repo-failures",
+        title: format!("failed to find targets for {} repos", failures.len()),
+        items: html! {
             ul {
                 @for (repo, reason) in failures {
                     li {
@@ -1265,11 +1288,11 @@ fn format_repo_failures(failures: &BTreeMap<String, String>) -> Markup {
                     }
                 }
             }
-        }
-    }
+        },
+    })
 }
 
-// configs in skipped.json, and what changed since they were reviewed
+// configs in skipped.json
 fn format_skipped(report: &SkipReport) -> Markup {
     if report.skipped.is_empty() {
         return Default::default();
@@ -1296,66 +1319,73 @@ fn format_skipped(report: &SkipReport) -> Markup {
                     }
                 }
             }
-            @if !report.rev_changed.is_empty() {
-                h4 { (report.rev_changed.len()) " skipped configs are at a rev that wasn't reviewed" }
-                ul {
-                    @for (key, rev, reviewed) in &report.rev_changed {
-                        li { (key) " is at " (rev) ", reviewed at " (reviewed) }
-                    }
-                }
-            }
-            @if !report.unused.is_empty() {
-                h4 { (report.unused.len()) " skipped configs are not in the inputs" }
-                ul {
-                    @for key in &report.unused {
-                        li { (key) }
-                    }
-                }
-            }
         }
     }
 }
 
-fn format_added_and_removed(prev: &PreviousRun, current: &DiffResults) -> Markup {
+// skipped.json entries that changed since they were reviewed
+fn format_skip_warnings(report: &SkipReport) -> Vec<ListSection> {
+    let rev_changed = (!report.rev_changed.is_empty()).then(|| ListSection {
+        id: "skipped-rev-changed",
+        title: format!(
+            "{} skipped configs are at a rev that wasn't reviewed",
+            report.rev_changed.len()
+        ),
+        items: html! {
+            ul {
+                @for (key, rev, reviewed) in &report.rev_changed {
+                    li { (key) " is at " (rev) ", reviewed at " (reviewed) }
+                }
+            }
+        },
+    });
+    let unused = (!report.unused.is_empty()).then(|| ListSection {
+        id: "skipped-unused",
+        title: format!(
+            "{} skipped configs are not in the inputs",
+            report.unused.len()
+        ),
+        items: html! {
+            ul {
+                @for key in &report.unused {
+                    li { (key) }
+                }
+            }
+        },
+    });
+    rev_changed.into_iter().chain(unused).collect()
+}
+
+fn format_added_and_removed(prev: &PreviousRun, current: &DiffResults) -> Vec<ListSection> {
     let all_prev = prev.results.targets().collect::<BTreeSet<_>>();
     let all_current = current.targets().collect::<BTreeSet<_>>();
 
     let added = all_current.difference(&all_prev).collect::<BTreeSet<_>>();
     let removed = all_prev.difference(&all_current).collect::<BTreeSet<_>>();
 
-    let added_list = if !added.is_empty() {
-        html! {
-            h4 {"Added "(added.len()) " new targets"}
+    let added_list = (!added.is_empty()).then(|| ListSection {
+        id: "added-targets",
+        title: format!("Added {} new targets", added.len()),
+        items: html! {
             ul {
-                @for target in added {
-                    li {
-                        (target)
-
-                    }
-
+                @for target in &added {
+                    li { (target) }
                 }
             }
-        }
-    } else {
-        Default::default()
-    };
+        },
+    });
 
-    let removed_list = if !removed.is_empty() {
-        html! {
-            h4 {"Lost "(removed.len()) " old targets"}
+    let removed_list = (!removed.is_empty()).then(|| ListSection {
+        id: "lost-targets",
+        title: format!("Lost {} old targets", removed.len()),
+        items: html! {
             ul {
-                @for target in removed {
-                    li {
-                        (target)
-
-                    }
-
+                @for target in &removed {
+                    li { (target) }
                 }
             }
-        }
-    } else {
-        Default::default()
-    };
+        },
+    });
 
     let mut updated_repos = BTreeMap::<_, usize>::new();
     for (old, new) in &prev.updated {
@@ -1363,26 +1393,25 @@ fn format_added_and_removed(prev: &PreviousRun, current: &DiffResults) -> Markup
             .entry((new.id().repo(), old.sha(), new.sha()))
             .or_default() += 1;
     }
-    let updated_list = if !prev.updated.is_empty() {
-        html! {
-            h4 {"Updated sources for "(prev.updated.len()) " targets"}
+    let updated_list = (!prev.updated.is_empty()).then(|| ListSection {
+        id: "updated-targets",
+        title: format!("Updated sources for {} targets", prev.updated.len()),
+        items: html! {
             ul {
-                @for ((repo, old, new), n) in updated_repos {
+                @for ((repo, old, new), n) in &updated_repos {
                     li {
                         (repo.display()) ": " (old) " → " (new) " (" (n) " targets)"
                     }
                 }
             }
-        }
-    } else {
-        Default::default()
-    };
+        },
+    });
 
-    html! {
-        (added_list)
-        (removed_list)
-        (updated_list)
-    }
+    added_list
+        .into_iter()
+        .chain(removed_list)
+        .chain(updated_list)
+        .collect()
 }
 
 fn get_compiler_failures<'a>(
