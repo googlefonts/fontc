@@ -293,11 +293,18 @@ pub fn write_font_file(options: &Options, be_context: &BeContext) -> Result<(), 
     // User's requested output file gets priority
     let output_file = if let Some(output_file) = options.output_file.as_ref() {
         output_file.clone()
-    } else if let Some(maybe_filename) = be_context.requested_filename.try_get()
-        && let Some(requested_filename) = &*maybe_filename
+    } else if let Some(requested_filename) = be_context
+        .ir
+        .static_metadata
+        .get()
+        .misc
+        .requested_filename
+        .as_ref()
     {
         // If the font has asked for a specific filename, use that
-        PathBuf::from(requested_filename.as_ref())
+        // but make sure the extension is TTF, so bad people can
+        // only do mildly bad things.
+        PathBuf::from(requested_filename).with_extension("ttf")
     } else if let Some(build_dir) = &options.build_dir {
         require_dir(build_dir)?;
         // We're the CLI, take a guess
