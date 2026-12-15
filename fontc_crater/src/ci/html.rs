@@ -73,6 +73,8 @@ struct PreviousRun {
     results: DiffResults,
     /// Targets whose source repo was updated, as (previous, current)
     updated: Vec<(Target, Target)>,
+    /// Targets whose source repo moved, as (previous, current)
+    moved: Vec<(Target, Target)>,
 }
 
 /// Give targets in the previous run their revision in the current run.
@@ -114,10 +116,57 @@ fn match_revisions(prev: DiffResults, current: &DiffResults) -> PreviousRun {
         .into_iter()
         .map(|(target, result)| (match_target(target), result))
         .collect();
+    let mut results = crate::Results { success, failure };
+    let moved = match_moves(&mut results, current);
     PreviousRun {
-        results: crate::Results { success, failure },
+        results,
         updated,
+        moved,
     }
+}
+
+/// Give targets in the previous run their repo in the current run.
+///
+/// A target whose source repo moved (was forked into another organization,
+/// say) keeps its revision, config and source, but not its repo. This lets us
+/// compare it with its previous result, instead of reporting one target lost
+/// and another added. A target is only matched when exactly one lost target and
+/// one new target are the same apart from their repo.
+fn match_moves(prev: &mut DiffResults, current: &DiffResults) -> Vec<(Target, Target)> {
+    fn by_rest<'a>(
+        targets: impl Iterator<Item = &'a Target>,
+    ) -> HashMap<Target, Option<&'a Target>> {
+        let mut by_rest = HashMap::new();
+        for target in targets {
+            by_rest
+                .entry(target.without_repo())
+                .and_modify(|seen| *seen = None)
+                .or_insert(Some(target));
+        }
+        by_rest
+    }
+    let moved: BTreeMap<Target, Target> = {
+        let in_prev: HashSet<&Target> = prev.targets().collect();
+        let in_current: HashSet<&Target> = current.targets().collect();
+        let lost = by_rest(prev.targets().filter(|t| !in_current.contains(t)));
+        let new = by_rest(current.targets().filter(|t| !in_prev.contains(t)));
+        lost.into_iter()
+            .filter_map(|(rest, old)| Some((old?.clone(), (*new.get(&rest)?)?.clone())))
+            .collect()
+    };
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    let rename = |target: Target| moved.get(&target).cloned().unwrap_or(target);
+    prev.success = std::mem::take(&mut prev.success)
+        .into_iter()
+        .map(|(target, result)| (rename(target), result))
+        .collect();
+    prev.failure = std::mem::take(&mut prev.failure)
+        .into_iter()
+        .map(|(target, result)| (rename(target), result))
+        .collect();
+    moved.into_iter().collect()
 }
 
 pub(super) fn generate(
@@ -1378,10 +1427,32 @@ fn format_added_and_removed(prev: &PreviousRun, current: &DiffResults) -> Markup
         Default::default()
     };
 
+    let mut moved_repos = BTreeMap::<_, usize>::new();
+    for (old, new) in &prev.moved {
+        *moved_repos
+            .entry((old.id().repo(), new.id().repo()))
+            .or_default() += 1;
+    }
+    let moved_list = if !prev.moved.is_empty() {
+        html! {
+            h4 {"Moved "(prev.moved.len()) " targets to another repo"}
+            ul {
+                @for ((old, new), n) in moved_repos {
+                    li {
+                        (old.display()) " → " (new.display()) " (" (n) " targets)"
+                    }
+                }
+            }
+        }
+    } else {
+        Default::default()
+    };
+
     html! {
         (added_list)
         (removed_list)
         (updated_list)
+        (moved_list)
     }
 }
 
@@ -1466,6 +1537,33 @@ mod tests {
         let old: Target = ASAP_OLD.parse().unwrap();
         assert!(prev.results.success.contains_key(&old));
         assert!(prev.updated.is_empty());
+    }
+
+    const DERP_FORK: &str = "fork/derp/sources/config.yaml Derp.glyphs?0123456789 (default)";
+    const DERP_OTHER_FORK: &str = "other/derp/sources/config.yaml Derp.glyphs?0123456789 (default)";
+
+    #[test]
+    fn moved_source_is_matched_with_previous_result() {
+        let prev = identical(&[DERP_OLD]);
+        let current = identical(&[DERP_FORK]);
+        let prev = match_revisions(prev, &current);
+
+        let fork: Target = DERP_FORK.parse().unwrap();
+        assert!(prev.results.success.contains_key(&fork));
+        assert_eq!(prev.moved.len(), 1);
+        assert_eq!(prev.moved[0].0.id().repo(), Path::new("org/derp"));
+        assert!(prev.updated.is_empty());
+    }
+
+    #[test]
+    fn ambiguous_move_is_left_alone() {
+        let prev = identical(&[DERP_OLD]);
+        let current = identical(&[DERP_FORK, DERP_OTHER_FORK]);
+        let prev = match_revisions(prev, &current);
+
+        let old: Target = DERP_OLD.parse().unwrap();
+        assert!(prev.results.success.contains_key(&old));
+        assert!(prev.moved.is_empty());
     }
 
     #[test]
