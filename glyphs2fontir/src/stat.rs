@@ -3,9 +3,9 @@
 //! The behaviour intentionally follows glyphsLib's `builder/stat.py`, which
 //! reproduces what Glyphs.app does on export:
 //!
-//! - STAT is derived only when the source has an active Variable Font
-//!   Setting, and not when every active setting has `Export STAT Table` off.
-//!   Labels come from the active, non-variable instances.
+//! - STAT is derived whenever fontc builds the variable font, unless every
+//!   active Variable Font Setting has `Export STAT Table` off. Labels come
+//!   from the active, non-variable instances.
 //! - Every source axis becomes a STAT axis, point axes included, in source
 //!   order. Each distinct instance coordinate on an axis becomes one axis
 //!   value, named with the whole style name of an instance at that
@@ -128,16 +128,19 @@ pub(crate) fn to_stat_axes(font: &Font, axes: &Axes) -> Option<Vec<StatAxis>> {
 }
 
 fn derive_stat_axes(instances: &[StatInstance], axes: &Axes) -> Option<Vec<StatAxis>> {
-    // Glyphs only builds a STAT for a variable font, which needs an active
-    // Variable Font Setting, and "Export STAT Table" turns it off per variable
-    // font. fontc builds one font per source, so the STAT only goes when every
-    // active setting turns it off.
+    // STAT is derived whenever fontc builds the variable font; a source whose
+    // axes are all points builds a static font and gets none. "Export STAT
+    // Table" turns it off per variable font. fontc builds one font per
+    // source, so the STAT only goes when every active setting turns it off.
+    if axes.iter().all(|axis| axis.is_point()) {
+        return None;
+    }
     let variable_instances: Vec<_> = instances
         .iter()
         .filter(|instance| instance.type_ == InstanceType::Variable && instance.active)
         .collect();
-    if variable_instances.is_empty()
-        || variable_instances
+    if !variable_instances.is_empty()
+        && variable_instances
             .iter()
             .all(|instance| instance.export_stat_table == Some(false))
     {
@@ -668,17 +671,20 @@ mod tests {
     }
 
     #[test]
-    fn no_variable_font_setting_means_no_stat() {
+    fn no_variable_font_setting_still_derives_stat() {
         let instances = vec![
             StatInstance::single("Regular", &[400.0]),
             StatInstance::single("Bold", &[700.0]),
         ];
-        assert!(
-            derive_stat_axes(
-                &instances,
-                &Axes::new(vec![axis("wght", "Weight", 400.0, 400.0, 700.0)])
-            )
-            .is_none()
+        let stat = derive_stat_axes(
+            &instances,
+            &Axes::new(vec![axis("wght", "Weight", 400.0, 400.0, 700.0)]),
+        )
+        .unwrap();
+        assert_labels(
+            &stat,
+            "wght",
+            &[("Regular", 400.0, true, None), ("Bold", 700.0, false, None)],
         );
     }
 
@@ -699,15 +705,14 @@ mod tests {
     }
 
     // Glyphs.app exports no variable font for an inactive setting, so it
-    // neither triggers a STAT nor counts in the opt-out gate (glyphsLib
-    // counts it)
+    // doesn't count in the opt-out gate (glyphsLib counts it)
     #[test]
     fn inactive_variable_settings_do_not_count() {
         let mut inactive = StatInstance::variable(None);
         inactive.active = false;
         let axes = Axes::new(vec![axis("wght", "Weight", 400.0, 400.0, 700.0)]);
         let regular = StatInstance::single("Regular", &[400.0]);
-        assert!(derive_stat_axes(&[regular.clone(), inactive.clone()], &axes).is_none());
+        assert!(derive_stat_axes(&[regular.clone(), inactive.clone()], &axes).is_some());
         assert!(
             derive_stat_axes(
                 &[regular, inactive, StatInstance::variable(Some(false))],

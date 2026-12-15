@@ -6203,7 +6203,9 @@ mod tests {
                     "https://example.com/my/font/license".to_owned()
                 ),
                 (NameId::new(256), 0x0409, "Weight".to_owned()),
-                (NameId::new(257), 0x0409, "my fun feature".to_owned()),
+                (NameId::new(257), 0x0409, "Italic".to_owned()),
+                (NameId::new(258), 0x0409, "Roman".to_owned()),
+                (NameId::new(259), 0x0409, "my fun feature".to_owned()),
                 (NameId::FAMILY_NAME, 0x0C0A, "SpanishWghtVar".to_owned()),
                 (
                     NameId::DESCRIPTION,
@@ -6225,7 +6227,12 @@ mod tests {
         };
 
         // matches what is in the name table
-        assert_eq!(params.ui_name_id().to_u16(), 257);
+        let feature_name_id = names
+            .iter()
+            .find(|(_, _, name)| name == "my fun feature")
+            .map(|(id, _, _)| *id)
+            .expect("ss01 feature name missing from the name table");
+        assert_eq!(params.ui_name_id(), feature_name_id);
     }
 
     #[test]
