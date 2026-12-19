@@ -123,6 +123,48 @@ pub enum MergeError {
     LigatureCaretDeltas { glyph: GlyphId16, message: String },
 }
 
+impl MergeError {
+    /// The input positions of the masters this error identifies.
+    ///
+    /// The positions refer to the masters passed to [`merge`](super::merge),
+    /// where index 0 is the default master.
+    pub fn master_indices(&self) -> impl Iterator<Item = usize> {
+        let indices = match *self {
+            Self::DuplicateLocation { first, second } => [Some(first), Some(second)],
+            Self::LanguageSystems { master }
+            | Self::InsertMarkers { master }
+            | Self::ConditionSets { master }
+            | Self::Options { master }
+            | Self::MarkFilterSets { master }
+            | Self::MarkAttachClasses { master }
+            | Self::NamedLookups { master }
+            | Self::Gsub { master }
+            | Self::Features { master }
+            | Self::GdefAttach { master }
+            | Self::LookupCount { master, .. }
+            | Self::LookupType { master, .. }
+            | Self::LookupFlags { master, .. }
+            | Self::Extension { master, .. }
+            | Self::SubtableCount { master, .. }
+            | Self::ContextualDiffers { master, .. }
+            | Self::SecondGlyphPositioning { master, .. }
+            | Self::LigatureCarets { master, .. } => [Some(master), Some(0)],
+            Self::GlyphClassConflict { master, .. }
+            | Self::MarkClassMismatch { master, .. }
+            | Self::LigatureComponents { master, .. } => [Some(master), None],
+            Self::MissingAtDefault { .. } | Self::LigatureCaretsMissingAtDefault { .. } => {
+                [Some(0), None]
+            }
+            Self::NoMasters
+            | Self::DeviceDiffers { .. }
+            | Self::AnchorPoint { .. }
+            | Self::Deltas { .. }
+            | Self::LigatureCaretDeltas { .. } => [None, None],
+        };
+        indices.into_iter().flatten()
+    }
+}
+
 /// Identifies a lookup in a [`MergeError`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct LookupRef {
