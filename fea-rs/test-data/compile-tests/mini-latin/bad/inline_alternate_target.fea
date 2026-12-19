@@ -1,0 +1,3 @@
+feature calt {
+    sub [a b]' comma from [x y];
+} calt;

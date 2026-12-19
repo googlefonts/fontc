@@ -795,6 +795,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     typed::GsubStatement::Type1(_) | typed::GsubStatement::Type3(_) => {
                         self.validate_gsub_statement(&node)
                     }
+                    typed::GsubStatement::Type6(ref rule)
+                        if rule.standalone_alternates().is_some() =>
+                    {
+                        self.validate_gsub_statement(&node)
+                    }
                     _ => self.error(
                         node.range(),
                         "only Single and Alternate rules allowed in aalt feature",
@@ -886,6 +891,8 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
         }
         for item in node.statements() {
             if item.kind().is_rule() {
+                let rule_kind =
+                    typed::Gsub6::cast(item).map_or_else(|| item.kind(), |rule| rule.lookup_kind());
                 if let Some(lookup_flag) = has_reset_lookup_flag.take() {
                     self.error(
                         lookup_flag,
@@ -895,18 +902,17 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 match kind {
                     // we allow mixed rules in this specific case
                     Some(Kind::GsubType1 | Kind::GsubType2)
-                        if matches!(item.kind(), Kind::GsubType1 | Kind::GsubType2) => {}
+                        if matches!(rule_kind, Kind::GsubType1 | Kind::GsubType2) => {}
                     Some(Kind::GsubType1 | Kind::GsubType4)
-                        if matches!(item.kind(), Kind::GsubType1 | Kind::GsubType4) => {}
-                    Some(kind) if kind != item.kind() => self.error(
+                        if matches!(rule_kind, Kind::GsubType1 | Kind::GsubType4) => {}
+                    Some(kind) if kind != rule_kind => self.error(
                         item.range(),
                         format!(
                             "multiple rule types in lookup block (saw '{}' after '{}')",
-                            item.kind(),
-                            kind
+                            rule_kind, kind
                         ),
                     ),
-                    _ => kind = Some(item.kind()),
+                    _ => kind = Some(rule_kind),
                 }
             }
             if item.kind() == Kind::ScriptNode || item.kind() == Kind::LanguageNode {
@@ -1125,10 +1131,19 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     self.validate_glyph_or_class(&item);
                 }
 
+                let inline = rule.inline_rule();
+                let input_seq = rule.input();
                 let mut inline_class_sub = false;
-                let mut has_inline_rule = false;
-                if let Some(inline) = rule.inline_rule() {
-                    has_inline_rule = true;
+                if let Some(alternates) = inline.as_ref().and_then(typed::InlineSubRule::alternates)
+                {
+                    self.validate_glyph_class(&alternates);
+                    if input_seq.items().nth(1).is_some() {
+                        self.error(
+                            input_seq.range(),
+                            "alternate substitution requires exactly one marked glyph",
+                        );
+                    }
+                } else if let Some(inline) = &inline {
                     for item in inline.replacements() {
                         self.validate_glyph_or_class(&item);
                         if item.is_class() {
@@ -1137,7 +1152,6 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     }
                 }
 
-                let input_seq = rule.input();
                 for (i, item) in input_seq.items().enumerate() {
                     let target = item.target();
                     if i == 0 && inline_class_sub && !target.is_class() {
@@ -1148,7 +1162,7 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     }
                     self.validate_glyph_or_class(&item.target());
                     for lookup in item.lookups() {
-                        if has_inline_rule {
+                        if inline.is_some() {
                             self.error(
                                 lookup.range(),
                                 "named lookup not allowed in statement that includes inline rule",
