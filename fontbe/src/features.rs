@@ -817,14 +817,18 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
     }
 }
 
+fn format_fea_warnings(stage: &str, warnings: &DiagnosticSet) -> String {
+    // Use Debug formatting (uncolored) so log/tracing subscribers don't escape ANSI codes.
+    format!(
+        "FEA {stage} produced {} warnings:\n{warnings:?}",
+        warnings.len()
+    )
+}
+
 fn log_fea_warnings(stage: &str, warnings: &DiagnosticSet) {
     assert!(!warnings.has_errors(), "of course we checked this already");
     if !warnings.is_empty() {
-        log::warn!(
-            "FEA {stage} produced {} warnings:\n{}",
-            warnings.len(),
-            warnings.display()
-        );
+        log::warn!("{}", format_fea_warnings(stage, warnings));
     }
 }
 
@@ -1159,5 +1163,19 @@ mod tests {
             .into_iter()
             .collect::<HashSet<_>>();
         assert_eq!(tags, HashSet::from([KERN, DIST]));
+    }
+
+    #[test]
+    fn fea_warnings_do_not_contain_ansi_escapes() {
+        let ast = parse_fea("@a = [a];\n@a = [b];");
+        let glyph_map = fea_rs::GlyphMap::new([".notdef", "a", "b"]).unwrap();
+        let diagnostics = fea_rs::compile::validate(&ast, &glyph_map, None::<&FeaVariationInfo>);
+        assert!(!diagnostics.is_empty());
+        let formatted = format_fea_warnings("validation", &diagnostics);
+        assert!(formatted.contains("duplicate glyph class definition"));
+        assert!(
+            !formatted.contains('\x1b'),
+            "warning log should not contain ANSI escapes: {formatted:?}"
+        );
     }
 }
