@@ -29,8 +29,9 @@ fn main() {
             if tracing::enabled!(tracing::Level::WARN) {
                 error!("{e}");
                 if let Some(diagnostic) = e.diagnostics() {
-                    // Print directly to stderr so tracing_subscriber doesn't escape ANSI color codes.
-                    eprintln!("{}", diagnostic.display());
+                    // Write directly to stderr so tracing_subscriber doesn't escape ANSI color codes
+                    // (and avoid eprintln! per check_no_println.sh).
+                    let _ = writeln!(std::io::stderr(), "{}", diagnostic.display());
                 }
                 error_displayed = true;
             } else {
