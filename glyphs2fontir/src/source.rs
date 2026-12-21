@@ -21,15 +21,15 @@ use fontir::{
         DEFAULT_VENDOR_ID, FEATURE_WRITERS_LIB_KEY, FeatureWriterOptionValue, FeatureWriterSpec,
         FilterScope, GlobalMetric, GlobalMetrics, GlobalMetricsBuilder, GlyphAnchors,
         GlyphInstance, GlyphOrder, KernGroup, KernSide, KerningInstance, KerningLocations,
-        MetaTableValues, NameBuilder, NameKey, NamedInstance, Paint, PaintGlyph, PostscriptNames,
-        PreliminaryGdefCategories, Rule, StaticMetadata, Substitution, VariableFeature,
-        reject_duplicate_writers, validate_feature_writer,
+        MetaTableValues, MiscMetadata, NameBuilder, NameKey, NamedInstance, Paint, PaintGlyph,
+        PostscriptNames, PreliminaryGdefCategories, Rule, StaticMetadata, Substitution,
+        VariableFeature, reject_duplicate_writers, validate_feature_writer,
     },
     orchestration::{Context, Flags, IrWork, WorkId},
     source::Source,
 };
 use glyphs_reader::{
-    Font, InstanceType, Layer, Plist,
+    Font, FontMaster, Instance, InstanceType, Layer, Plist,
     glyphdata::{Category, GlyphData, Subcategory},
 };
 use indexmap::IndexMap;
@@ -268,7 +268,12 @@ impl GlyphsIrSource {
     }
 }
 
-fn try_name_id(name: &str) -> Option<NameId> {
+/// Map a Glyphs name property key (such as `"familyNames"` or `"copyrights"`)
+/// to its corresponding OpenType [`NameId`].
+///
+/// Returns `None` for keys that are handled separately (such as `"vendorID"`
+/// and style-map keys) or unrecognized.
+pub fn try_name_id(name: &str) -> Option<NameId> {
     match name {
         "copyrights" => Some(NameId::COPYRIGHT_NOTICE),
         "familyNames" => Some(NameId::FAMILY_NAME),
@@ -345,12 +350,16 @@ impl<'a> ExportStyle<'a> {
     }
 }
 
-/// The name table: the font's default-language names, with those of the
-/// static export (if any) on top, then the localized names of both.
+/// Build the OpenType `name` table records for a Glyphs font.
+///
+/// Combines the font's default-language names, those of the static `export`
+/// instance (if any), localized names from both, style-linked and typographic
+/// family/subfamily names derived from `flags`, and explicit `Name Table Entry`
+/// custom parameters.
 // TODO(anthrotype): accept the Variable Font Settings being built too.
-fn names(
+pub fn names(
     font: &Font,
-    export: Option<&glyphs_reader::Instance>,
+    export: Option<&Instance>,
     flags: SelectionFlags,
 ) -> HashMap<NameKey, String> {
     let mut builder = NameBuilder::default();
@@ -486,13 +495,9 @@ fn names(
     builder.build(vendor)
 }
 
-/// The font's `Name Table Entry` parameters, then the export's, last so
-/// they win over the derived records.
-fn add_name_table_entries(
-    builder: &mut NameBuilder,
-    font: &Font,
-    export: Option<&glyphs_reader::Instance>,
-) {
+/// Append `Name Table Entry` custom parameters from `font` (and `export`, if
+/// any) to `builder`, last so explicit records win over derived ones.
+pub fn add_name_table_entries(builder: &mut NameBuilder, font: &Font, export: Option<&Instance>) {
     let export_entries = export
         .into_iter()
         .flat_map(|instance| &instance.custom_parameters.name_table_entries);
@@ -624,7 +629,7 @@ fn plist_to_feature_writer_option(key: &str, value: &Plist) -> FeatureWriterOpti
 ///
 /// Glyphs.app and fontmake truncate a longer ID the same way. Name ID 3 is
 /// built from the untruncated string.
-fn vendor_id_tag(vendor_id: &str) -> Result<Tag, Error> {
+pub fn vendor_id_tag(vendor_id: &str) -> Result<Tag, Error> {
     let bytes = vendor_id.as_bytes();
     let tag =
         Tag::new_checked(&bytes[..bytes.len().min(4)]).map_err(|cause| Error::InvalidTag {
@@ -635,6 +640,364 @@ fn vendor_id_tag(vendor_id: &str) -> Result<Tag, Error> {
         warn!("vendorID '{vendor_id}' is longer than four bytes, truncating to '{tag}'");
     }
     Ok(tag)
+}
+
+/// Compute OpenType OS/2 `fsSelection` flags for a Glyphs font and default master.
+///
+/// If `export` is provided, its `is_bold`, `is_italic`, `use_typo_metrics`, and
+/// `has_wws_names` settings override those derived from `font` and `default_master`.
+pub fn selection_flags(
+    font: &Font,
+    default_master: &FontMaster,
+    export: Option<&Instance>,
+) -> SelectionFlags {
+    let italic_angle = default_master.italic_angle().map(|v| -v).unwrap_or(0.0);
+    let master_name = &default_master.name;
+    let mut flags = match font.custom_parameters.use_typo_metrics.unwrap_or_default() {
+        true => SelectionFlags::USE_TYPO_METRICS,
+        false => SelectionFlags::empty(),
+    } | match font.custom_parameters.has_wws_names.unwrap_or_default() {
+        true => SelectionFlags::WWS,
+        false => SelectionFlags::empty(),
+    } |
+    // if there is an italic angle, or the master is named e.g. "Thin Italic", we're italic
+    // <https://github.com/googlefonts/glyphsLib/pull/1178>
+    match italic_angle != 0.0
+        || master_name
+            .split_ascii_whitespace()
+            .any(|word| matches!(word, "Italic" | "Oblique"))
+    {
+        true => SelectionFlags::ITALIC,
+        false => SelectionFlags::empty(),
+    } |
+    // https://github.com/googlefonts/glyphsLib/blob/87da5926/Lib/glyphsLib/builder/names.py#L39
+    match master_name.as_str() {
+        "Bold" | "Bold Italic" | "Bold Oblique" => SelectionFlags::BOLD,
+        _ => SelectionFlags::empty(),
+    };
+    if let Some(instance) = export {
+        flags.remove(SelectionFlags::ITALIC | SelectionFlags::BOLD);
+        if instance.is_bold {
+            flags.insert(SelectionFlags::BOLD);
+        }
+        if instance.is_italic {
+            flags.insert(SelectionFlags::ITALIC);
+        }
+        if let Some(value) = instance.custom_parameters.use_typo_metrics {
+            if value {
+                flags.insert(SelectionFlags::USE_TYPO_METRICS);
+            } else {
+                flags.remove(SelectionFlags::USE_TYPO_METRICS);
+            }
+        }
+        if let Some(value) = instance.custom_parameters.has_wws_names {
+            if value {
+                flags.insert(SelectionFlags::WWS);
+            } else {
+                flags.remove(SelectionFlags::WWS);
+            }
+        }
+    }
+    if flags.intersection(SelectionFlags::ITALIC | SelectionFlags::BOLD) == SelectionFlags::empty()
+    {
+        flags |= SelectionFlags::REGULAR;
+    }
+    flags
+}
+
+/// Populate [`MiscMetadata`] fields from a Glyphs `font`, `default_master`,
+/// optional static `export` instance, and precomputed `selection_flags`.
+///
+/// This mirrors the metadata extraction performed by [`GlyphsIrSource`] (vendor
+/// ID, OS/2 flags and ranges, PANOSE, version, `head` flags, creation date,
+/// `meta`, `gasp`, feature-writer and component-decomposition userData, Unicode
+/// variation sequences, and variable font filename hints).
+pub fn populate_misc_metadata(
+    misc: &mut MiscMetadata,
+    font: &Font,
+    default_master: &FontMaster,
+    export: Option<&Instance>,
+    selection_flags: SelectionFlags,
+) -> Result<(), Error> {
+    misc.selection_flags = selection_flags;
+    misc.feature_generation = feature_writers_from_user_data(&font.user_data)?;
+    misc.decompose_components = decompose_components_from_user_data(&default_master.user_data);
+
+    // treat empty string or all spaces as equivalent to no value; it means
+    // 'null', per the spec
+    if let Some(vendor_id) = font.vendor_id().filter(|id| !id.trim().is_empty()) {
+        misc.vendor_id = vendor_id_tag(vendor_id)?;
+    }
+
+    // Default per <https://github.com/googlefonts/glyphsLib/blob/cb8a4a914b0a33431f0a77f474bf57eec2f19bcc/Lib/glyphsLib/builder/custom_params.py#L1117-L1119>
+    misc.fs_type = font.custom_parameters.fs_type.or(Some(1 << 3));
+
+    misc.is_fixed_pitch = font.custom_parameters.is_fixed_pitch;
+
+    misc.unicode_range_bits = font
+        .custom_parameters
+        .unicode_range_bits
+        .as_ref()
+        .map(|bits| bits.iter().copied().collect());
+    misc.codepage_range_bits = font
+        .custom_parameters
+        .codepage_range_bits
+        .as_ref()
+        .map(|bits| bits.iter().copied().collect());
+
+    // PANOSE and meta also come from the Variable Font Settings named like
+    // the default master, if there's no static export.
+    let export_settings = export.or_else(|| font.variable_export_settings(default_master));
+    if let Some(raw_panose) = export_settings
+        .and_then(|di| di.custom_parameters.panose.as_ref())
+        .or(default_master.custom_parameters.panose.as_ref())
+        .or(font.custom_parameters.panose.as_ref())
+    {
+        let mut bytes = [0u8; 10];
+        bytes
+            .iter_mut()
+            .zip(raw_panose)
+            .for_each(|(dst, src)| *dst = *src as u8);
+        misc.panose = Some(bytes.into());
+    }
+
+    misc.version_major = font.version_major;
+    misc.version_minor = font.version_minor;
+    if let Some(lowest_rec_ppm) = font.custom_parameters.lowest_rec_ppem {
+        misc.lowest_rec_ppm = lowest_rec_ppm as _;
+    }
+
+    if let Some(bit_indices) = &font.custom_parameters.head_flags {
+        misc.head_flags = head::Flags::from_bits_truncate(
+            bit_indices
+                .iter()
+                .map(|i| 1 << i)
+                .fold(0u16, |acc, e| acc | e),
+        );
+    }
+
+    misc.created = font
+        .date
+        .as_ref()
+        .and_then(|raw_date| {
+            let parsed =
+                DateTime::parse_from_str(raw_date, "%Y-%m-%d %H:%M:%S %z").map(|nd| nd.into());
+            if let Err(e) = parsed {
+                warn!("Invalid creation date: {raw_date}: {e:?}");
+            }
+            parsed.ok()
+        })
+        .or(misc.created);
+
+    if let Some(meta_table) = export_settings
+        .and_then(|di| di.custom_parameters.meta_table.as_ref())
+        .or(default_master.custom_parameters.meta_table.as_ref())
+        .or(font.custom_parameters.meta_table.as_ref())
+    {
+        misc.meta_table = Some(MetaTableValues {
+            dlng: meta_table.dlng.clone(),
+            slng: meta_table.slng.clone(),
+        });
+    }
+
+    if let Some(gasp) = export
+        .and_then(|instance| instance.custom_parameters.gasp_table.as_ref())
+        .or(font.custom_parameters.gasp_table.as_ref())
+    {
+        for (max_ppem, behavior) in gasp.iter() {
+            let Ok(range_max_ppem) = (*max_ppem).try_into() else {
+                warn!("Invalid gasp entry, rangeMaxPPEM {max_ppem} out of bounds, ignoring range");
+                continue;
+            };
+            let range_gasp_behavior = GaspRangeBehavior::from_bits_truncate(*behavior as u16);
+            if range_gasp_behavior == GaspRangeBehavior::empty() {
+                warn!(
+                    "Invalid gasp entry at rangeMaxPPEM {max_ppem}, no behavior bits set by {behavior}, ignoring range"
+                );
+                continue;
+            }
+            misc.gasp.push(GaspRange {
+                range_max_ppem,
+                range_gasp_behavior,
+            });
+        }
+    }
+
+    if let Some(instance) = export {
+        let cp = &instance.custom_parameters;
+        // Classes remain meaningful after StaticMetadata removes point axes.
+        // Glyphs.app exports the instance's own classes, whatever its
+        // location and the axis mappings; glyphsLib derives them from
+        // the instance's user location.
+        misc.us_weight_class = Some(instance.weight_class.unwrap_or(400).clamp(1, 1000));
+        misc.us_width_class = Some(instance.width_class.unwrap_or(5));
+        misc.fs_type = cp.fs_type.or(misc.fs_type);
+        misc.is_fixed_pitch = cp.is_fixed_pitch.or(misc.is_fixed_pitch);
+        if let Some(bits) = &cp.unicode_range_bits {
+            misc.unicode_range_bits = Some(bits.iter().copied().collect());
+        }
+        if let Some(bits) = &cp.codepage_range_bits {
+            misc.codepage_range_bits = Some(bits.iter().copied().collect());
+        }
+        if let Some(ppem) = cp.lowest_rec_ppem {
+            misc.lowest_rec_ppm = ppem as _;
+        }
+        if let Some(bits) = &cp.head_flags {
+            misc.head_flags = head::Flags::from_bits_truncate(
+                bits.iter().fold(0u16, |flags, bit| flags | (1 << bit)),
+            );
+        }
+        if let Some(vendor) = cp.vendor_id.as_deref().or(font.vendor_id()) {
+            misc.vendor_id = if vendor.trim().is_empty() {
+                Tag::new(b"    ")
+            } else {
+                vendor_id_tag(vendor)?
+            };
+        }
+    }
+
+    misc.unicode_variation_sequences = unicode_variation_sequences(font);
+
+    // If we are exporting a variable font, try to set its filename
+    if export.is_none() && font.masters.len() > 1 {
+        misc.requested_filename = font.custom_parameters.variable_font_file_name.clone();
+    }
+
+    Ok(())
+}
+
+/// Populate global metrics in `metrics` for a single Glyphs `master` at `pos`.
+///
+/// Applies Glyphs/glyphsLib fallback defaults, master and font custom
+/// parameters (with optional static `export` overrides), clockwise-to-counter-clockwise
+/// italic angle conversion, and [`GlobalMetricsBuilder::populate_defaults`].
+pub fn populate_master_global_metrics(
+    metrics: &mut GlobalMetricsBuilder,
+    pos: &NormalizedLocation,
+    font: &Font,
+    master: &FontMaster,
+    export: Option<&Instance>,
+) {
+    let export_cp = export.map(|e| &e.custom_parameters);
+
+    // glyphsLib <https://github.com/googlefonts/glyphsLib/blob/1cb4fc5ae2/Lib/glyphsLib/classes.py#L1590-L1601>
+    let cap_height = master.cap_height().unwrap_or(700.0);
+    let x_height = master.x_height().unwrap_or(500.0);
+    let ascender = master.ascender().unwrap_or(800.0);
+    let descender = master.descender().unwrap_or(-200.0);
+
+    metrics.set_if_some(GlobalMetric::CapHeight, pos.clone(), Some(cap_height));
+    metrics.set_if_some(GlobalMetric::XHeight, pos.clone(), Some(x_height));
+
+    // Some .glyphs files have a negative win descent so abs()
+    // we don't use the macro here because of the special abs() logic
+    metrics.set_if_some(
+        GlobalMetric::Os2WinDescent,
+        pos.clone(),
+        export_cp
+            .and_then(|cp| cp.win_descent)
+            .or(master.custom_parameters.win_descent)
+            .or(font.custom_parameters.win_descent)
+            .map(|v| v.abs() as f64),
+    );
+
+    macro_rules! set_metric {
+        // the most common pattern
+        ($variant:ident, $field_name:ident) => {
+            set_metric!(
+                $variant,
+                export_cp
+                    .and_then(|cp| cp.$field_name)
+                    .or(master.custom_parameters.$field_name)
+                    .or(font.custom_parameters.$field_name)
+                    .map(|v| v as f64)
+            )
+        };
+        // a few fields have a manual default though
+        ($variant:ident, $field_name:ident, $fallback:literal) => {
+            set_metric!(
+                $variant,
+                export_cp
+                    .and_then(|cp| cp.$field_name)
+                    .or(master.custom_parameters.$field_name)
+                    .or(font.custom_parameters.$field_name)
+                    .or(Some($fallback.into()))
+            )
+        };
+        // base case, both branches above resolve to this
+        ($variant:ident, $getter:expr_2021 ) => {
+            metrics.set_if_some(GlobalMetric::$variant, pos.clone(), $getter)
+        };
+    }
+    set_metric!(Os2TypoAscender, typo_ascender);
+    set_metric!(Os2TypoDescender, typo_descender);
+    set_metric!(Os2TypoLineGap, typo_line_gap);
+    set_metric!(Os2WinAscent, win_ascent);
+    set_metric!(StrikeoutPosition, strikeout_position);
+    set_metric!(StrikeoutSize, strikeout_size);
+    set_metric!(SubscriptXOffset, subscript_x_offset);
+    set_metric!(SubscriptXSize, subscript_x_size);
+    set_metric!(SubscriptYOffset, subscript_y_offset);
+    set_metric!(SubscriptYSize, subscript_y_size);
+    set_metric!(SuperscriptXOffset, superscript_x_offset);
+    set_metric!(SuperscriptXSize, superscript_x_size);
+    set_metric!(SuperscriptYOffset, superscript_y_offset);
+    set_metric!(SuperscriptYSize, superscript_y_size);
+    set_metric!(HheaAscender, hhea_ascender);
+    set_metric!(HheaDescender, hhea_descender);
+    set_metric!(HheaLineGap, hhea_line_gap);
+    set_metric!(CaretSlopeRun, hhea_caret_slope_run);
+    set_metric!(CaretSlopeRise, hhea_caret_slope_rise);
+    set_metric!(CaretOffset, hhea_caret_offset);
+    // 50.0 is the Glyphs default <https://github.com/googlefonts/glyphsLib/blob/9d5828d874110c42dfc5f542db8eb84f88641eb5/Lib/glyphsLib/builder/custom_params.py#L1136-L1156>
+    set_metric!(UnderlineThickness, underline_thickness, 50.0);
+    // -100.0 is the Glyphs default <https://github.com/googlefonts/glyphsLib/blob/9d5828d874110c42dfc5f542db8eb84f88641eb5/Lib/glyphsLib/builder/custom_params.py#L1136-L1156>
+    set_metric!(UnderlinePosition, underline_position, -100.0);
+    set_metric!(VheaCaretSlopeRise, vhea_caret_slope_rise);
+    set_metric!(VheaCaretSlopeRun, vhea_caret_slope_run);
+    set_metric!(VheaCaretOffset, vhea_caret_offset);
+
+    // https://github.com/googlefonts/glyphsLib/blob/c4db6b981d577f456d64ebe9993818770e170454/Lib/glyphsLib/builder/masters.py#L74-L92
+    metrics.set(
+        GlobalMetric::VheaAscender,
+        pos.clone(),
+        export_cp
+            .and_then(|cp| cp.vhea_ascender)
+            .or(master.custom_parameters.vhea_ascender)
+            .or(font.custom_parameters.vhea_ascender)
+            .map(|v| v as f64)
+            .unwrap_or(font.units_per_em as f64 / 2.0),
+    );
+    metrics.set(
+        GlobalMetric::VheaDescender,
+        pos.clone(),
+        export_cp
+            .and_then(|cp| cp.vhea_descender)
+            .or(master.custom_parameters.vhea_descender)
+            .or(font.custom_parameters.vhea_descender)
+            .map(|v| v as f64)
+            .unwrap_or(-(font.units_per_em as f64 / 2.0)),
+    );
+    metrics.set(
+        GlobalMetric::VheaLineGap,
+        pos.clone(),
+        export_cp
+            .and_then(|cp| cp.vhea_line_gap)
+            .or(master.custom_parameters.vhea_line_gap)
+            .or(font.custom_parameters.vhea_line_gap)
+            .map(|v| v as f64)
+            .unwrap_or(font.units_per_em as f64),
+    );
+
+    metrics.populate_defaults(
+        pos,
+        font.units_per_em,
+        Some(x_height),
+        Some(ascender),
+        Some(descender),
+        // turn clockwise angle counter-clockwise
+        master.italic_angle().map(|v| -v),
+    );
 }
 
 #[derive(Debug)]
@@ -716,57 +1079,8 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
 
         warn_master_font_custom_param_mismatch(font);
 
-        let master_name = &font.default_master().name;
-        let mut selection_flags = match font.custom_parameters.use_typo_metrics.unwrap_or_default() {
-            true => SelectionFlags::USE_TYPO_METRICS,
-            false => SelectionFlags::empty(),
-        } | match font.custom_parameters.has_wws_names.unwrap_or_default() {
-            true => SelectionFlags::WWS,
-            false => SelectionFlags::empty(),
-        } |
-        // if there is an italic angle, or the master is named e.g. "Thin Italic", we're italic
-        // <https://github.com/googlefonts/glyphsLib/pull/1178>
-        match italic_angle != 0.0
-            || master_name
-                .split_ascii_whitespace()
-                .any(|word| matches!(word, "Italic" | "Oblique"))
-        {
-            true => SelectionFlags::ITALIC,
-            false => SelectionFlags::empty(),
-        } |
-        // https://github.com/googlefonts/glyphsLib/blob/87da5926/Lib/glyphsLib/builder/names.py#L39
-        match master_name.as_str() {
-            "Bold" | "Bold Italic" | "Bold Oblique" => SelectionFlags::BOLD,
-            _ => SelectionFlags::empty(),
-        };
-        if let Some(instance) = export {
-            selection_flags.remove(SelectionFlags::ITALIC | SelectionFlags::BOLD);
-            if instance.is_bold {
-                selection_flags.insert(SelectionFlags::BOLD);
-            }
-            if instance.is_italic {
-                selection_flags.insert(SelectionFlags::ITALIC);
-            }
-            if let Some(value) = instance.custom_parameters.use_typo_metrics {
-                if value {
-                    selection_flags.insert(SelectionFlags::USE_TYPO_METRICS);
-                } else {
-                    selection_flags.remove(SelectionFlags::USE_TYPO_METRICS);
-                }
-            }
-            if let Some(value) = instance.custom_parameters.has_wws_names {
-                if value {
-                    selection_flags.insert(SelectionFlags::WWS);
-                } else {
-                    selection_flags.remove(SelectionFlags::WWS);
-                }
-            }
-        }
-        if selection_flags.intersection(SelectionFlags::ITALIC | SelectionFlags::BOLD)
-            == SelectionFlags::empty()
-        {
-            selection_flags |= SelectionFlags::REGULAR;
-        }
+        let default_master = font.default_master();
+        let selection_flags = selection_flags(font, default_master, export);
 
         // GDEF categories for .glyphs sources are now computed using a two-phase approach:
         // - Preliminary categories (without anchor inspection) computed here.
@@ -840,160 +1154,18 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             build_vertical,
         )
         .map_err(Error::VariationModelError)?;
-        static_metadata.misc.selection_flags = selection_flags;
         if let Some(stat_axes) = stat_axes {
             // glyphsLib's fixed elided fallback name
             static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
         }
-        static_metadata.misc.feature_generation = feature_writers_from_user_data(&font.user_data)?;
-        static_metadata.misc.decompose_components =
-            decompose_components_from_user_data(&font.default_master().user_data);
         static_metadata.variations = variations;
-        // treat  empty string or all spaces as equivalent to no value; it means
-        // 'null', per the spec
-        if let Some(vendor_id) = font.vendor_id().filter(|id| !id.trim().is_empty()) {
-            static_metadata.misc.vendor_id = vendor_id_tag(vendor_id)?;
-        }
-
-        // Default per <https://github.com/googlefonts/glyphsLib/blob/cb8a4a914b0a33431f0a77f474bf57eec2f19bcc/Lib/glyphsLib/builder/custom_params.py#L1117-L1119>
-        static_metadata.misc.fs_type = font.custom_parameters.fs_type.or(Some(1 << 3));
-
-        static_metadata.misc.is_fixed_pitch = font.custom_parameters.is_fixed_pitch;
-
-        static_metadata.misc.unicode_range_bits = font
-            .custom_parameters
-            .unicode_range_bits
-            .as_ref()
-            .map(|bits| bits.iter().copied().collect());
-        static_metadata.misc.codepage_range_bits = font
-            .custom_parameters
-            .codepage_range_bits
-            .as_ref()
-            .map(|bits| bits.iter().copied().collect());
-
-        let default_master = font.default_master();
-        // PANOSE and meta also come from the Variable Font Settings named like
-        // the default master, if there's no static export.
-        let export_settings = export.or_else(|| font.variable_export_settings(default_master));
-        if let Some(raw_panose) = export_settings
-            .and_then(|di| di.custom_parameters.panose.as_ref())
-            .or(default_master.custom_parameters.panose.as_ref())
-            .or(font.custom_parameters.panose.as_ref())
-        {
-            let mut bytes = [0u8; 10];
-            bytes
-                .iter_mut()
-                .zip(raw_panose)
-                .for_each(|(dst, src)| *dst = *src as u8);
-            static_metadata.misc.panose = Some(bytes.into());
-        }
-
-        static_metadata.misc.version_major = font.version_major;
-        static_metadata.misc.version_minor = font.version_minor;
-        if let Some(lowest_rec_ppm) = font.custom_parameters.lowest_rec_ppem {
-            static_metadata.misc.lowest_rec_ppm = lowest_rec_ppm as _;
-        }
-
-        if let Some(bit_indices) = &font.custom_parameters.head_flags {
-            static_metadata.misc.head_flags = head::Flags::from_bits_truncate(
-                bit_indices
-                    .iter()
-                    .map(|i| 1 << i)
-                    .fold(0u16, |acc, e| acc | e),
-            );
-        }
-
-        static_metadata.misc.created = font
-            .date
-            .as_ref()
-            .and_then(|raw_date| {
-                let parsed =
-                    DateTime::parse_from_str(raw_date, "%Y-%m-%d %H:%M:%S %z").map(|nd| nd.into());
-                if let Err(e) = parsed {
-                    warn!("Invalid creation date: {raw_date}: {e:?}");
-                }
-                parsed.ok()
-            })
-            .or(static_metadata.misc.created);
-
-        if let Some(meta_table) = export_settings
-            .and_then(|di| di.custom_parameters.meta_table.as_ref())
-            .or(default_master.custom_parameters.meta_table.as_ref())
-            .or(font.custom_parameters.meta_table.as_ref())
-        {
-            static_metadata.misc.meta_table = Some(MetaTableValues {
-                dlng: meta_table.dlng.clone(),
-                slng: meta_table.slng.clone(),
-            });
-        }
-
-        if let Some(gasp) = export
-            .and_then(|instance| instance.custom_parameters.gasp_table.as_ref())
-            .or(font.custom_parameters.gasp_table.as_ref())
-        {
-            for (max_ppem, behavior) in gasp.iter() {
-                let Ok(range_max_ppem) = (*max_ppem).try_into() else {
-                    warn!(
-                        "Invalid gasp entry, rangeMaxPPEM {max_ppem} out of bounds, ignoring range"
-                    );
-                    continue;
-                };
-                let range_gasp_behavior = GaspRangeBehavior::from_bits_truncate(*behavior as u16);
-                if range_gasp_behavior == GaspRangeBehavior::empty() {
-                    warn!(
-                        "Invalid gasp entry at rangeMaxPPEM {max_ppem}, no behavior bits set by {behavior}, ignoring range"
-                    );
-                    continue;
-                }
-                static_metadata.misc.gasp.push(GaspRange {
-                    range_max_ppem,
-                    range_gasp_behavior,
-                });
-            }
-        }
-
-        if let Some(instance) = export {
-            let cp = &instance.custom_parameters;
-            // Classes remain meaningful after StaticMetadata removes point axes.
-            // Glyphs.app exports the instance's own classes, whatever its
-            // location and the axis mappings; glyphsLib derives them from
-            // the instance's user location.
-            static_metadata.misc.us_weight_class =
-                Some(instance.weight_class.unwrap_or(400).clamp(1, 1000));
-            static_metadata.misc.us_width_class = Some(instance.width_class.unwrap_or(5));
-            static_metadata.misc.fs_type = cp.fs_type.or(static_metadata.misc.fs_type);
-            static_metadata.misc.is_fixed_pitch =
-                cp.is_fixed_pitch.or(static_metadata.misc.is_fixed_pitch);
-            if let Some(bits) = &cp.unicode_range_bits {
-                static_metadata.misc.unicode_range_bits = Some(bits.iter().copied().collect());
-            }
-            if let Some(bits) = &cp.codepage_range_bits {
-                static_metadata.misc.codepage_range_bits = Some(bits.iter().copied().collect());
-            }
-            if let Some(ppem) = cp.lowest_rec_ppem {
-                static_metadata.misc.lowest_rec_ppm = ppem as _;
-            }
-            if let Some(bits) = &cp.head_flags {
-                static_metadata.misc.head_flags = head::Flags::from_bits_truncate(
-                    bits.iter().fold(0u16, |flags, bit| flags | (1 << bit)),
-                );
-            }
-            if let Some(vendor) = cp.vendor_id.as_deref().or(font.vendor_id()) {
-                static_metadata.misc.vendor_id = if vendor.trim().is_empty() {
-                    Tag::new(b"    ")
-                } else {
-                    vendor_id_tag(vendor)?
-                };
-            }
-        }
-
-        static_metadata.misc.unicode_variation_sequences = unicode_variation_sequences(font);
-
-        // If we are exporting a variable font, try it set its filename
-        if export.is_none() && font.masters.len() > 1 {
-            static_metadata.misc.requested_filename =
-                font.custom_parameters.variable_font_file_name.clone();
-        }
+        populate_misc_metadata(
+            &mut static_metadata.misc,
+            font,
+            default_master,
+            export,
+            selection_flags,
+        )?;
 
         // Bracket and color glyphs are absent from public.glyphOrder, so ufo2ft
         // appends them together in sorted order.
@@ -1325,129 +1497,11 @@ impl Work<Context, WorkId, Error> for GlobalMetricWork {
 
         let static_metadata = context.static_metadata.get();
         let mut metrics = GlobalMetricsBuilder::new();
-        let export_cp = font_info.export().map(|export| &export.custom_parameters);
+        let export = font_info.export();
 
         for master in font.masters.iter() {
             let pos = font_info.locations.get(&master.axes_values).unwrap();
-
-            // glyphsLib <https://github.com/googlefonts/glyphsLib/blob/1cb4fc5ae2/Lib/glyphsLib/classes.py#L1590-L1601>
-            let cap_height = master.cap_height().unwrap_or(700.0);
-            let x_height = master.x_height().unwrap_or(500.0);
-            let ascender = master.ascender().unwrap_or(800.0);
-            let descender = master.descender().unwrap_or(-200.0);
-
-            metrics.set_if_some(GlobalMetric::CapHeight, pos.clone(), Some(cap_height));
-            metrics.set_if_some(GlobalMetric::XHeight, pos.clone(), Some(x_height));
-
-            // Some .glyphs files have a negative win descent so abs()
-            // we don't use the macro here because of the special abs() logic
-            metrics.set_if_some(
-                GlobalMetric::Os2WinDescent,
-                pos.clone(),
-                export_cp
-                    .and_then(|cp| cp.win_descent)
-                    .or(master.custom_parameters.win_descent)
-                    .or(font.custom_parameters.win_descent)
-                    .map(|v| v.abs() as f64),
-            );
-
-            macro_rules! set_metric {
-                // the most common pattern
-                ($variant:ident, $field_name:ident) => {
-                    set_metric!(
-                        $variant,
-                        export_cp
-                            .and_then(|cp| cp.$field_name)
-                            .or(master.custom_parameters.$field_name)
-                            .or(font.custom_parameters.$field_name)
-                            .map(|v| v as f64)
-                    )
-                };
-                // a few fields have a manual default though
-                ($variant:ident, $field_name:ident, $fallback:literal) => {
-                    set_metric!(
-                        $variant,
-                        export_cp
-                            .and_then(|cp| cp.$field_name)
-                            .or(master.custom_parameters.$field_name)
-                            .or(font.custom_parameters.$field_name)
-                            .or(Some($fallback.into()))
-                    )
-                };
-                // base case, both branches above resolve to this
-                ($variant:ident, $getter:expr_2021 ) => {
-                    metrics.set_if_some(GlobalMetric::$variant, pos.clone(), $getter)
-                };
-            }
-            set_metric!(Os2TypoAscender, typo_ascender);
-            set_metric!(Os2TypoDescender, typo_descender);
-            set_metric!(Os2TypoLineGap, typo_line_gap);
-            set_metric!(Os2WinAscent, win_ascent);
-            set_metric!(StrikeoutPosition, strikeout_position);
-            set_metric!(StrikeoutSize, strikeout_size);
-            set_metric!(SubscriptXOffset, subscript_x_offset);
-            set_metric!(SubscriptXSize, subscript_x_size);
-            set_metric!(SubscriptYOffset, subscript_y_offset);
-            set_metric!(SubscriptYSize, subscript_y_size);
-            set_metric!(SuperscriptXOffset, superscript_x_offset);
-            set_metric!(SuperscriptXSize, superscript_x_size);
-            set_metric!(SuperscriptYOffset, superscript_y_offset);
-            set_metric!(SuperscriptYSize, superscript_y_size);
-            set_metric!(HheaAscender, hhea_ascender);
-            set_metric!(HheaDescender, hhea_descender);
-            set_metric!(HheaLineGap, hhea_line_gap);
-            set_metric!(CaretSlopeRun, hhea_caret_slope_run);
-            set_metric!(CaretSlopeRise, hhea_caret_slope_rise);
-            set_metric!(CaretOffset, hhea_caret_offset);
-            // 50.0 is the Glyphs default <https://github.com/googlefonts/glyphsLib/blob/9d5828d874110c42dfc5f542db8eb84f88641eb5/Lib/glyphsLib/builder/custom_params.py#L1136-L1156>
-            set_metric!(UnderlineThickness, underline_thickness, 50.0);
-            // -100.0 is the Glyphs default <https://github.com/googlefonts/glyphsLib/blob/9d5828d874110c42dfc5f542db8eb84f88641eb5/Lib/glyphsLib/builder/custom_params.py#L1136-L1156>
-            set_metric!(UnderlinePosition, underline_position, -100.0);
-            set_metric!(VheaCaretSlopeRise, vhea_caret_slope_rise);
-            set_metric!(VheaCaretSlopeRun, vhea_caret_slope_run);
-            set_metric!(VheaCaretOffset, vhea_caret_offset);
-
-            // https://github.com/googlefonts/glyphsLib/blob/c4db6b981d577f456d64ebe9993818770e170454/Lib/glyphsLib/builder/masters.py#L74-L92
-            metrics.set(
-                GlobalMetric::VheaAscender,
-                pos.clone(),
-                export_cp
-                    .and_then(|cp| cp.vhea_ascender)
-                    .or(master.custom_parameters.vhea_ascender)
-                    .or(font.custom_parameters.vhea_ascender)
-                    .map(|v| v as f64)
-                    .unwrap_or(font.units_per_em as f64 / 2.0),
-            );
-            metrics.set(
-                GlobalMetric::VheaDescender,
-                pos.clone(),
-                export_cp
-                    .and_then(|cp| cp.vhea_descender)
-                    .or(master.custom_parameters.vhea_descender)
-                    .or(font.custom_parameters.vhea_descender)
-                    .map(|v| v as f64)
-                    .unwrap_or(-(font.units_per_em as f64 / 2.0)),
-            );
-            metrics.set(
-                GlobalMetric::VheaLineGap,
-                pos.clone(),
-                export_cp
-                    .and_then(|cp| cp.vhea_line_gap)
-                    .or(master.custom_parameters.vhea_line_gap)
-                    .or(font.custom_parameters.vhea_line_gap)
-                    .map(|v| v as f64)
-                    .unwrap_or(font.units_per_em as f64),
-            );
-
-            metrics.populate_defaults(
-                pos,
-                static_metadata.units_per_em,
-                Some(x_height),
-                Some(ascender),
-                Some(descender),
-                // turn clockwise angle counter-clockwise
-                master.italic_angle().map(|v| -v),
-            );
+            populate_master_global_metrics(&mut metrics, pos, font, master, export);
         }
 
         context

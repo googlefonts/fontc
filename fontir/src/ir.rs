@@ -1086,8 +1086,13 @@ impl NameBuilder {
     }
 }
 
+/// Strip characters that are not permitted in PostScript names.
+///
+/// Retains printable ASCII characters (`0x21..=0x7E`) excluding PostScript
+/// delimiters (`[](){}<>/%`).
+///
 /// <https://github.com/googlefonts/ufo2ft/blob/fca66fe3ea1ea88ffb36f8264b21ce042d3afd05/Lib/ufo2ft/fontInfoData.py#L263>
-fn normalize_for_postscript(value: &mut String, allow_spaces: bool) {
+pub fn normalize_for_postscript(value: &mut String, allow_spaces: bool) {
     value.retain(|c| {
         if !allow_spaces && c.is_ascii_whitespace() {
             return false;
