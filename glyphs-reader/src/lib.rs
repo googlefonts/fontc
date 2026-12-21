@@ -10,8 +10,8 @@ mod plist;
 mod smart_components;
 
 pub use font::{
-    Anchor, Axis, AxisRule, Color, ColorStop, Component, CustomParameters, FeatureSnippet, Font,
-    FontMaster, Glyph, Instance, InstanceType, Layer, LayerAttributes, Node, NodeType, Path, Shape,
-    ShapeAttributes, glyphs_to_opentype_lang_id,
+    Anchor, Axis, AxisRule, Color, ColorStop, Component, CustomParameters, FeatureSnippet,
+    FileReader, Font, FontMaster, Glyph, Instance, InstanceType, Layer, LayerAttributes, Node,
+    NodeType, Path, Shape, ShapeAttributes, StdFileReader, glyphs_to_opentype_lang_id,
 };
 pub use plist::Plist;

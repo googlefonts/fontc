@@ -11,7 +11,7 @@ use std::num::ParseIntError;
 use std::ops::RangeInclusive;
 use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
-use std::{fs, path};
+use std::{fs, io, path};
 
 use crate::glyphdata::{Category, GlyphData, Subcategory};
 use ascii_plist_derive::FromPlist;
@@ -2559,54 +2559,124 @@ fn v2_to_v3_name(v2_prop: Option<&str>, v3_name: &str) -> Option<RawName> {
     })
 }
 
+/// Abstraction over filesystem operations needed to load `.glyphs` files and
+/// `.glyphspackage` directories.
+///
+/// Implement this trait to load Glyphs sources from a virtual filesystem,
+/// in-memory store, archive, or custom/parallel I/O layer without rewriting
+/// `.glyphspackage` files on disk or splicing raw plist text.
+///
+/// [`StdFileReader`] provides the default implementation backed by [`std::fs`].
+pub trait FileReader {
+    /// Returns `true` if `path` exists and is a directory.
+    fn is_dir(&self, path: &path::Path) -> bool;
+
+    /// Returns `true` if `path` exists (as a file or directory).
+    fn exists(&self, path: &path::Path) -> bool;
+
+    /// Reads the entire contents of `path` into a UTF-8 string.
+    fn read_to_string(&self, path: &path::Path) -> io::Result<String>;
+
+    /// Lists the paths of direct entries in `dir`.
+    fn read_dir(&self, dir: &path::Path) -> io::Result<Vec<path::PathBuf>>;
+
+    /// Reads all files in `paths` as UTF-8 strings, returning `(path, contents)` pairs.
+    ///
+    /// The default implementation reads each path sequentially via
+    /// [`Self::read_to_string`]. Implementations may override this method (for
+    /// example, using a thread pool) to load `.glyph` files in parallel.
+    fn read_files(&self, paths: &[path::PathBuf]) -> io::Result<Vec<(path::PathBuf, String)>> {
+        paths
+            .iter()
+            .map(|p| Ok((p.clone(), self.read_to_string(p)?)))
+            .collect()
+    }
+}
+
+/// Default [`FileReader`] backed by [`std::fs`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StdFileReader;
+
+impl FileReader for StdFileReader {
+    fn is_dir(&self, path: &path::Path) -> bool {
+        path.is_dir()
+    }
+
+    fn exists(&self, path: &path::Path) -> bool {
+        path.exists()
+    }
+
+    fn read_to_string(&self, path: &path::Path) -> io::Result<String> {
+        fs::read_to_string(path)
+    }
+
+    fn read_dir(&self, dir: &path::Path) -> io::Result<Vec<path::PathBuf>> {
+        fs::read_dir(dir)?.map(|entry| Ok(entry?.path())).collect()
+    }
+}
+
 impl RawFont {
     pub fn load_from_string(raw_content: &str) -> Result<Self, crate::plist::Error> {
         Self::parse_plist(raw_content)
     }
 
+    #[cfg(test)]
     pub fn load(glyphs_file: &path::Path) -> Result<Self, Error> {
+        Self::load_with_reader(glyphs_file, &StdFileReader)
+    }
+
+    pub fn load_with_reader(
+        glyphs_file: &path::Path,
+        reader: &(impl FileReader + ?Sized),
+    ) -> Result<Self, Error> {
         if glyphs_file.extension() == Some(OsStr::new("glyphspackage")) {
-            return Self::load_package(glyphs_file);
+            return Self::load_package(glyphs_file, reader);
         }
 
         debug!("Read glyphs {glyphs_file:?}");
-        let raw_content = fs::read_to_string(glyphs_file).map_err(Error::IoError)?;
+        let raw_content = reader.read_to_string(glyphs_file).map_err(Error::IoError)?;
         Self::load_from_string(&raw_content)
             .map_err(|e| Error::ParseError(glyphs_file.to_path_buf(), e.to_string()))
     }
 
     /// load from a .glyphspackage
-    fn load_package(glyphs_package: &path::Path) -> Result<RawFont, Error> {
-        if !glyphs_package.is_dir() {
+    fn load_package(
+        glyphs_package: &path::Path,
+        reader: &(impl FileReader + ?Sized),
+    ) -> Result<RawFont, Error> {
+        if !reader.is_dir(glyphs_package) {
             return Err(Error::NotAGlyphsPackage(glyphs_package.to_path_buf()));
         }
         debug!("Read glyphs package {glyphs_package:?}");
 
         let fontinfo_file = glyphs_package.join("fontinfo.plist");
-        let fontinfo_data = fs::read_to_string(&fontinfo_file).map_err(Error::IoError)?;
+        let fontinfo_data = reader
+            .read_to_string(&fontinfo_file)
+            .map_err(Error::IoError)?;
         let mut raw_font = RawFont::parse_plist(&fontinfo_data)
             .map_err(|e| Error::ParseError(fontinfo_file.to_path_buf(), format!("{e}")))?;
 
         let mut glyphs: HashMap<SmolStr, RawGlyph> = HashMap::new();
         let glyphs_dir = glyphs_package.join("glyphs");
-        if glyphs_dir.is_dir() {
-            for entry in fs::read_dir(glyphs_dir).map_err(Error::IoError)? {
-                let entry = entry.map_err(Error::IoError)?;
-                let path = entry.path();
-                if path.extension() == Some(OsStr::new("glyph")) {
-                    let glyph_data = fs::read_to_string(&path).map_err(Error::IoError)?;
-                    let glyph = RawGlyph::parse_plist(&glyph_data)
-                        .map_err(|e| Error::ParseError(path.clone(), e.to_string()))?;
-                    if glyph.glyphname.is_empty() {
-                        return Err(Error::ParseError(
-                            path.clone(),
-                            "Glyph dict must have a 'glyphname' key".to_string(),
-                        ));
-                    }
-                    let name = glyph.glyphname.clone();
-                    if glyphs.insert(name.clone(), glyph).is_some() {
-                        return Err(Error::DuplicateGlyphName(name));
-                    }
+        if reader.is_dir(&glyphs_dir) {
+            let glyph_paths: Vec<path::PathBuf> = reader
+                .read_dir(&glyphs_dir)
+                .map_err(Error::IoError)?
+                .into_iter()
+                .filter(|path| path.extension() == Some(OsStr::new("glyph")))
+                .collect();
+            for (path, glyph_data) in reader.read_files(&glyph_paths).map_err(Error::IoError)? {
+                let glyph = RawGlyph::parse_plist(&glyph_data)
+                    .map_err(|e| Error::ParseError(path.clone(), e.to_string()))?;
+                if glyph.glyphname.is_empty() {
+                    return Err(Error::ParseError(
+                        path,
+                        "Glyph dict must have a 'glyphname' key".to_string(),
+                    ));
+                }
+                let name = glyph.glyphname.clone();
+                if glyphs.insert(name.clone(), glyph).is_some() {
+                    return Err(Error::DuplicateGlyphName(name));
                 }
             }
         }
@@ -2614,8 +2684,8 @@ impl RawFont {
         // if order.plist file exists, read it and sort glyphs in it accordingly
         let order_file = glyphs_package.join("order.plist");
         let mut ordered_glyphs = Vec::new();
-        if order_file.exists() {
-            let order_data = fs::read_to_string(&order_file).map_err(Error::IoError)?;
+        if reader.exists(&order_file) {
+            let order_data = reader.read_to_string(&order_file).map_err(Error::IoError)?;
             let order_plist = Plist::parse(&order_data)
                 .map_err(|e| Error::ParseError(order_file.to_path_buf(), e.to_string()))?;
             let order = order_plist
@@ -4544,7 +4614,16 @@ impl Font {
     }
 
     pub fn load(glyphs_file: &path::Path) -> Result<Font, Error> {
-        let mut font = Self::load_raw(glyphs_file)?;
+        Self::load_with_reader(glyphs_file, &StdFileReader)
+    }
+
+    /// Load a `.glyphs` file or `.glyphspackage` directory through a custom [`FileReader`].
+    pub fn load_with_reader(
+        glyphs_file: &path::Path,
+        reader: &(impl FileReader + ?Sized),
+    ) -> Result<Font, Error> {
+        let raw_font = RawFont::load_with_reader(glyphs_file, reader)?;
+        let mut font = Font::try_from(raw_font)?;
         font.preprocess()?;
         Ok(font)
     }
@@ -4555,7 +4634,18 @@ impl Font {
         glyphs_file: &path::Path,
         glyph_data: &GlyphData,
     ) -> Result<Font, Error> {
-        let raw_font = RawFont::load(glyphs_file)?;
+        Self::load_with_reader_and_glyph_data(glyphs_file, &StdFileReader, glyph_data)
+    }
+
+    /// Load a `.glyphs` file or `.glyphspackage` directory through a custom [`FileReader`],
+    /// using `glyph_data` (e.g. with user-provided GlyphData.xml overrides) in place of
+    /// the bundled glyph data.
+    pub fn load_with_reader_and_glyph_data(
+        glyphs_file: &path::Path,
+        reader: &(impl FileReader + ?Sized),
+        glyph_data: &GlyphData,
+    ) -> Result<Font, Error> {
+        let raw_font = RawFont::load_with_reader(glyphs_file, reader)?;
         let mut font = Font::from_raw(raw_font, glyph_data)?;
         font.preprocess()?;
         Ok(font)
@@ -4833,6 +4923,7 @@ impl Font {
     }
 
     // load without propagating anchors or components
+    #[cfg(test)]
     pub(crate) fn load_raw(glyphs_file: impl AsRef<path::Path>) -> Result<Font, Error> {
         RawFont::load(glyphs_file.as_ref()).and_then(Font::try_from)
     }
@@ -8643,5 +8734,277 @@ mode = append;
             writers[0].get("class").and_then(Plist::as_str),
             Some("KernFeatureWriter")
         );
+    }
+
+    #[derive(Default)]
+    struct InMemoryFileReader {
+        dirs: HashSet<PathBuf>,
+        files: HashMap<PathBuf, String>,
+    }
+
+    impl InMemoryFileReader {
+        fn add_dir(&mut self, dir: impl Into<PathBuf>) {
+            self.dirs.insert(dir.into());
+        }
+
+        fn add_file(&mut self, path: impl Into<PathBuf>, contents: impl Into<String>) {
+            let path = path.into();
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                self.dirs.insert(parent.to_path_buf());
+            }
+            self.files.insert(path, contents.into());
+        }
+
+        fn from_disk_dir(disk_dir: &path::Path, virtual_root: &path::Path) -> Self {
+            fn visit(
+                disk_dir: &path::Path,
+                virtual_dir: &path::Path,
+                reader: &mut InMemoryFileReader,
+            ) {
+                reader.add_dir(virtual_dir.to_path_buf());
+                for entry in fs::read_dir(disk_dir).unwrap() {
+                    let entry = entry.unwrap();
+                    let path = entry.path();
+                    let target = virtual_dir.join(entry.file_name());
+                    if path.is_dir() {
+                        visit(&path, &target, reader);
+                    } else {
+                        let content = fs::read_to_string(&path).unwrap();
+                        reader.add_file(target, content);
+                    }
+                }
+            }
+
+            let mut reader = Self::default();
+            visit(disk_dir, virtual_root, &mut reader);
+            reader
+        }
+    }
+
+    impl FileReader for InMemoryFileReader {
+        fn is_dir(&self, path: &path::Path) -> bool {
+            self.dirs.contains(path)
+        }
+
+        fn exists(&self, path: &path::Path) -> bool {
+            self.files.contains_key(path) || self.dirs.contains(path)
+        }
+
+        fn read_to_string(&self, path: &path::Path) -> io::Result<String> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+        }
+
+        fn read_dir(&self, dir: &path::Path) -> io::Result<Vec<PathBuf>> {
+            if !self.dirs.contains(dir) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    dir.display().to_string(),
+                ));
+            }
+            let mut entries: Vec<PathBuf> = self
+                .files
+                .keys()
+                .chain(self.dirs.iter())
+                .filter(|p| p.parent() == Some(dir))
+                .cloned()
+                .collect();
+            entries.sort();
+            entries.dedup();
+            Ok(entries)
+        }
+    }
+
+    #[test]
+    fn load_glyphspackage_with_in_memory_reader_matches_disk() {
+        for (dir, name) in [
+            (glyphs2_dir(), "WghtVar.glyphspackage"),
+            (glyphs3_dir(), "WghtVar.glyphspackage"),
+            (glyphs3_dir(), "WghtVar_Instances.glyphspackage"),
+        ] {
+            let disk_pkg = dir.join(name);
+            let virtual_pkg = PathBuf::from("/virtual").join(name);
+            let reader = InMemoryFileReader::from_disk_dir(&disk_pkg, &virtual_pkg);
+            let dyn_reader: &dyn FileReader = &reader;
+
+            let from_disk = Font::load(&disk_pkg).unwrap();
+            let from_memory = Font::load_with_reader(&virtual_pkg, dyn_reader).unwrap();
+            assert_eq!(from_memory, from_disk, "mismatch for {disk_pkg:?}");
+        }
+    }
+
+    #[test]
+    fn load_glyphs_file_with_in_memory_reader_matches_disk() {
+        let disk_file = glyphs3_dir().join("WghtVar.glyphs");
+        let virtual_file = PathBuf::from("/virtual/WghtVar.glyphs");
+        let mut reader = InMemoryFileReader::default();
+        reader.add_file(&virtual_file, fs::read_to_string(&disk_file).unwrap());
+
+        let from_disk = Font::load(&disk_file).unwrap();
+        let from_memory = Font::load_with_reader(&virtual_file, &reader).unwrap();
+        assert_eq!(from_memory, from_disk);
+    }
+
+    #[test]
+    fn load_package_with_reader_errors_when_not_a_dir() {
+        let reader = InMemoryFileReader::default();
+        let pkg = PathBuf::from("/virtual/Missing.glyphspackage");
+        let err = Font::load_with_reader(&pkg, &reader).unwrap_err();
+        assert!(
+            matches!(err, Error::NotAGlyphsPackage(ref p) if p == &pkg),
+            "expected NotAGlyphsPackage, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn load_package_with_reader_errors_on_missing_fontinfo() {
+        let mut reader = InMemoryFileReader::default();
+        let pkg = PathBuf::from("/virtual/Empty.glyphspackage");
+        reader.add_dir(&pkg);
+
+        let err = Font::load_with_reader(&pkg, &reader).unwrap_err();
+        assert!(
+            matches!(err, Error::IoError(ref e) if e.kind() == io::ErrorKind::NotFound),
+            "expected NotFound IoError, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn load_package_with_reader_handles_optional_order_and_uistate() {
+        let pkg = PathBuf::from("/virtual/Demo.glyphspackage");
+        let fontinfo = r#"{
+.formatVersion = 3;
+fontMaster = (
+{
+id = "m01";
+}
+);
+unitsPerEm = 1000;
+}"#;
+        let mut base = InMemoryFileReader::default();
+        base.add_file(pkg.join("fontinfo.plist"), fontinfo);
+        base.add_file(pkg.join("glyphs/z.glyph"), "{\nglyphname = z;\n}");
+        base.add_file(pkg.join("glyphs/a.glyph"), "{\nglyphname = a;\n}");
+        base.add_file(pkg.join("glyphs/m.glyph"), "{\nglyphname = m;\n}");
+        base.add_file(pkg.join("glyphs/notes.txt"), "not a glyph file");
+
+        // Without order.plist or UIState.plist: glyphs sorted alphabetically.
+        let without_optional = Font::load_with_reader(&pkg, &base).unwrap();
+        assert_eq!(
+            without_optional.glyph_order,
+            vec![SmolStr::new("a"), SmolStr::new("m"), SmolStr::new("z")]
+        );
+
+        // UIState.plist is ignored even if present with arbitrary content.
+        base.add_file(pkg.join("UIState.plist"), "<<< ignored garbage >>>");
+        let with_uistate = Font::load_with_reader(&pkg, &base).unwrap();
+        assert_eq!(with_uistate, without_optional);
+
+        // With order.plist: listed glyphs come first in order, rest sorted alphabetically.
+        base.add_file(pkg.join("order.plist"), "(\nz,\n)");
+        let with_order = Font::load_with_reader(&pkg, &base).unwrap();
+        assert_eq!(
+            with_order.glyph_order,
+            vec![SmolStr::new("z"), SmolStr::new("a"), SmolStr::new("m")]
+        );
+    }
+
+    #[test]
+    fn load_package_with_reader_uses_read_files_override() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct BatchTrackingReader {
+            inner: InMemoryFileReader,
+            batch_calls: AtomicUsize,
+            batch_file_count: AtomicUsize,
+        }
+
+        impl FileReader for BatchTrackingReader {
+            fn is_dir(&self, path: &path::Path) -> bool {
+                self.inner.is_dir(path)
+            }
+
+            fn exists(&self, path: &path::Path) -> bool {
+                self.inner.exists(path)
+            }
+
+            fn read_to_string(&self, path: &path::Path) -> io::Result<String> {
+                self.inner.read_to_string(path)
+            }
+
+            fn read_dir(&self, dir: &path::Path) -> io::Result<Vec<PathBuf>> {
+                self.inner.read_dir(dir)
+            }
+
+            fn read_files(&self, paths: &[PathBuf]) -> io::Result<Vec<(PathBuf, String)>> {
+                self.batch_calls.fetch_add(1, Ordering::Relaxed);
+                self.batch_file_count
+                    .fetch_add(paths.len(), Ordering::Relaxed);
+                paths
+                    .iter()
+                    .map(|p| Ok((p.clone(), self.inner.read_to_string(p)?)))
+                    .collect()
+            }
+        }
+
+        let disk_pkg = glyphs3_dir().join("WghtVar.glyphspackage");
+        let virtual_pkg = PathBuf::from("/virtual/WghtVar.glyphspackage");
+        let reader = BatchTrackingReader {
+            inner: InMemoryFileReader::from_disk_dir(&disk_pkg, &virtual_pkg),
+            batch_calls: AtomicUsize::new(0),
+            batch_file_count: AtomicUsize::new(0),
+        };
+
+        let from_disk = Font::load(&disk_pkg).unwrap();
+        let from_batch = Font::load_with_reader(&virtual_pkg, &reader).unwrap();
+        assert_eq!(from_batch, from_disk);
+        assert_eq!(reader.batch_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            reader.batch_file_count.load(Ordering::Relaxed),
+            from_disk.glyphs.len()
+        );
+    }
+
+    #[test]
+    fn load_with_reader_and_glyph_data_applies_override() {
+        use crate::glyphdata::{ProductionName, QueryResult};
+
+        let pkg = PathBuf::from("/virtual/CustomData.glyphspackage");
+        let mut reader = InMemoryFileReader::default();
+        reader.add_file(
+            pkg.join("fontinfo.plist"),
+            r#"{
+.formatVersion = 3;
+fontMaster = (
+{
+id = "m01";
+}
+);
+unitsPerEm = 1000;
+}"#,
+        );
+        reader.add_file(pkg.join("glyphs/custom.glyph"), "{\nglyphname = custom;\n}");
+
+        let mut overrides = HashMap::new();
+        overrides.insert(
+            SmolStr::new("custom"),
+            QueryResult {
+                category: Category::Mark,
+                subcategory: Some(Subcategory::Nonspacing),
+                codepoint: None,
+                script: None,
+                production_name: Some(ProductionName::from("uniE000")),
+            },
+        );
+        let glyph_data = GlyphData::new(Some(overrides));
+        let font = Font::load_with_reader_and_glyph_data(&pkg, &reader, &glyph_data).unwrap();
+        let glyph = font.glyphs.get("custom").unwrap();
+        assert_eq!(glyph.category, Some(Category::Mark));
+        assert_eq!(glyph.sub_category, Some(Subcategory::Nonspacing));
+        assert_eq!(glyph.production_name.as_deref(), Some("uniE000"));
     }
 }
