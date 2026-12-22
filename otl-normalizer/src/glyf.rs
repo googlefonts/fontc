@@ -194,7 +194,7 @@ impl<'a> Outline<'a> {
                 bbox,
                 points: Vec::new(),
                 ends: Vec::new(),
-                components: read_components(&glyph, names),
+                components: read_components(&glyph, names)?,
                 instructions: glyph.instructions().unwrap_or_default(),
             },
         }))
@@ -265,11 +265,16 @@ fn read_simple(glyph: &SimpleGlyph) -> Result<(Vec<Point>, Vec<usize>), ReadErro
     Ok((points, ends))
 }
 
-fn read_components(glyph: &CompositeGlyph, names: &NameMap) -> Vec<Component> {
-    glyph
-        .components()
-        .map(|component| Component {
-            name: names.get(component.glyph).clone(),
+fn read_components(glyph: &CompositeGlyph, names: &NameMap) -> Result<Vec<Component>, ReadError> {
+    let iter = glyph.components();
+    let mut components = Vec::with_capacity(iter.size_hint().0);
+    for component in iter {
+        let name = names
+            .get(component.glyph)
+            .ok_or(ReadError::OutOfBounds)?
+            .clone();
+        components.push(Component {
+            name,
             flags: component.flags,
             anchor: component.anchor,
             transform: component
@@ -283,8 +288,9 @@ fn read_components(glyph: &CompositeGlyph, names: &NameMap) -> Vec<Component> {
                     let t = component.transform;
                     [t.xx, t.yx, t.xy, t.yy]
                 }),
-        })
-        .collect()
+        });
+    }
+    Ok(components)
 }
 
 // https://github.com/googlefonts/fontc/issues/1653 and /issues/1173

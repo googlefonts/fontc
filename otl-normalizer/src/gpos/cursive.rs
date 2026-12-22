@@ -21,8 +21,8 @@ impl PrintNames for CursivePosRule {
         f: &mut std::fmt::Formatter<'_>,
         names: &crate::NameMap,
     ) -> std::fmt::Result {
-        let name = names.get(self.glyph);
-        writeln!(f, "{name}")?;
+        names.fmt_gid(self.glyph, f)?;
+        writeln!(f)?;
         write!(f, "  entry: ")?;
         match self.entry.as_ref() {
             Some(anchor) => writeln!(f, "{anchor}"),

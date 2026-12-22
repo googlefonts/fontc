@@ -30,11 +30,11 @@ impl PairPosRule {
 
 impl PrintNames for PairPosRule {
     fn fmt_names(&self, f: &mut std::fmt::Formatter<'_>, names: &NameMap) -> std::fmt::Result {
-        let g1 = names.get(self.first);
         let g2 = self.second.printer(names);
         let v1 = &self.record1;
         let v2 = &self.record2;
-        write!(f, "{g1} {v1} {g2}")?;
+        names.fmt_gid(self.first, f)?;
+        write!(f, " {v1} {g2}")?;
         if !self.record2.is_zero() {
             write!(f, " {v2}")
         } else {
