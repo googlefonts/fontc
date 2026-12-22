@@ -63,12 +63,20 @@ impl NameMap {
         Ok(NameMap(name_map))
     }
 
-    /// Returns a human readable name for this gid.
-    ///
-    /// This will panic if the gid is not in the font used to create this map.
-    pub fn get(&self, gid: GlyphId) -> &GlyphName {
-        // map contains a name for every gid in the font
-        self.0.get(&gid).unwrap()
+    /// Returns a human readable name for this gid, or `None` if it is not in this map.
+    pub fn get(&self, gid: GlyphId) -> Option<&GlyphName> {
+        self.0.get(&gid)
+    }
+
+    pub(crate) fn fmt_gid(
+        &self,
+        gid: GlyphId,
+        f: &mut std::fmt::Formatter<'_>,
+    ) -> std::fmt::Result {
+        match self.get(gid) {
+            Some(name) => f.write_str(name.as_str()),
+            None => write!(f, "glyph.{:05}", gid.to_u32()),
+        }
     }
 
     #[allow(dead_code)]

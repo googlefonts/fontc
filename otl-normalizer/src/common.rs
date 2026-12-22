@@ -307,19 +307,15 @@ impl GlyphSet {
         impl Display for GlyphPrinter<'_> {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 match self.glyphs {
-                    GlyphSet::Single(single) => {
-                        let name = self.names.get(*single);
-                        f.write_str(name.as_str())
-                    }
+                    GlyphSet::Single(single) => self.names.fmt_gid(*single, f),
                     GlyphSet::Multiple(glyphs) => {
                         f.write_str("[")?;
                         let mut first = true;
                         for gid in glyphs {
-                            let name = self.names.get(*gid);
                             if !first {
                                 f.write_str(",")?;
                             }
-                            f.write_str(name.as_str())?;
+                            self.names.fmt_gid(*gid, f)?;
                             first = false;
                         }
                         f.write_str("]")

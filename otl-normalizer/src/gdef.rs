@@ -54,7 +54,7 @@ pub fn print(f: &mut dyn io::Write, table: &Gdef, names: &NameMap) -> Result<(),
     let coverage = lig_carets.coverage()?;
     for (gid, lig_glyph) in coverage.iter().zip(lig_carets.lig_glyphs().iter()) {
         let lig_glyph = lig_glyph?;
-        let name = names.get(gid);
+        let name = names.get(gid).ok_or(ReadError::OutOfBounds)?;
         print_lig_carets(f, name, lig_glyph, var_store.as_ref())?;
     }
 
