@@ -70,8 +70,18 @@ impl AnyWork {
 
     pub fn exec(&self, context: AnyContext) -> Result<(), Error> {
         match self {
-            AnyWork::Be(work) => work.exec(context.unwrap_be()).map_err(|e| e.into()),
-            AnyWork::Fe(work) => work.exec(context.unwrap_fe()).map_err(|e| e.into()),
+            AnyWork::Be(work) => {
+                let ctx = context
+                    .as_be()
+                    .ok_or(Error::InvalidContext("Not a BE context"))?;
+                work.exec(ctx).map_err(|e| e.into())
+            }
+            AnyWork::Fe(work) => {
+                let ctx = context
+                    .as_fe()
+                    .ok_or(Error::InvalidContext("Not a FE context"))?;
+                work.exec(ctx).map_err(|e| e.into())
+            }
             AnyWork::Nop(..) | AnyWork::AlsoComplete(..) => Ok(()),
         }
     }
@@ -198,17 +208,17 @@ impl AnyContext {
         }
     }
 
-    pub fn unwrap_be(&self) -> &BeContext {
+    pub fn as_be(&self) -> Option<&BeContext> {
         match self {
-            AnyContext::Fe(..) => panic!("Not a BE context"),
-            AnyContext::Be(ctx) => ctx,
+            AnyContext::Fe(..) => None,
+            AnyContext::Be(ctx) => Some(ctx),
         }
     }
 
-    pub fn unwrap_fe(&self) -> &FeContext {
+    pub fn as_fe(&self) -> Option<&FeContext> {
         match self {
-            AnyContext::Fe(ctx) => ctx,
-            AnyContext::Be(..) => panic!("Not a FE context"),
+            AnyContext::Fe(ctx) => Some(ctx),
+            AnyContext::Be(..) => None,
         }
     }
 }
