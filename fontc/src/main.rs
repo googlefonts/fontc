@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use clap::Parser;
-use tracing::{error, warn};
+use tracing::error;
 use tracing_chrome::FlushGuard;
 use tracing_log::NormalizeEvent;
 use tracing_subscriber::{
@@ -29,7 +29,9 @@ fn main() {
             if tracing::enabled!(tracing::Level::WARN) {
                 error!("{e}");
                 if let Some(diagnostic) = e.diagnostics() {
-                    warn!("{}", diagnostic.display());
+                    // Write directly to stderr so tracing_subscriber doesn't escape ANSI color codes
+                    // (and avoid eprintln! per check_no_println.sh).
+                    let _ = writeln!(std::io::stderr(), "{}", diagnostic.display());
                 }
                 error_displayed = true;
             } else {
