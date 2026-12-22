@@ -25,12 +25,17 @@ pub fn create_gvar_work() -> Box<BeWork> {
 
 fn make_variations(
     glyph_order: &GlyphOrder,
-    get_deltas: impl Fn(&GlyphName) -> Vec<GlyphDeltas>,
-) -> Vec<GlyphVariations> {
+    get_deltas: impl Fn(&GlyphName) -> Result<Vec<GlyphDeltas>, Error>,
+) -> Result<Vec<GlyphVariations>, Error> {
     glyph_order
         .names()
         .enumerate()
-        .map(|(gid, gn)| GlyphVariations::new(GlyphId16::new(gid as u16).into(), get_deltas(gn)))
+        .map(|(gid, gn)| {
+            Ok(GlyphVariations::new(
+                GlyphId16::new(gid as u16).into(),
+                get_deltas(gn)?,
+            ))
+        })
         .collect()
 }
 
@@ -82,7 +87,7 @@ impl Work<Context, AnyWorkId, Error> for GvarWork {
                 .gvar_fragments
                 .get(&WorkId::GvarFragment(glyph_name.clone()).into())
                 .to_deltas(&axis_order)
-        });
+        })?;
         let gvar = Gvar::new(variations, axis_count).map_err(Error::GvarError)?;
 
         let raw_gvar = dump_table(&gvar).map_err(|e| Error::DumpTableError {
@@ -116,7 +121,7 @@ mod tests {
         glyph_order.insert(glyph_without_var.into());
 
         let variations = make_variations(&glyph_order, |name| {
-            match name.as_str() {
+            Ok(match name.as_str() {
                 v if v == glyph_without_var => Vec::new(),
                 // At the maximum extent (normalized pos 1.0) of our axis, add +1, +1
                 v if v == glyph_with_var => vec![GlyphDeltas::new(
@@ -124,8 +129,9 @@ mod tests {
                     vec![GlyphDelta::new(1, 1, false)],
                 )],
                 v => panic!("unexpected {v}"),
-            }
-        });
+            })
+        })
+        .unwrap();
 
         assert_eq!(2, variations.len(), "{variations:?}");
     }
