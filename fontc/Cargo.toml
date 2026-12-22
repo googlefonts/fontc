@@ -1,6 +1,6 @@
 [package]
 name = "fontc"
-version = "2.0.1"
+version = "3.0.0"
 build = "build.rs"
 edition = "2024"
 license = "MIT/Apache-2.0"
@@ -24,12 +24,12 @@ default = ["cli", "rayon"]
 cli = ["clap"]
 
 [dependencies]
-fontdrasil = { version = "2.0.0", path = "../fontdrasil" }
-fontbe = { version = "2.0.0", path = "../fontbe" }
-fontir = { version = "2.0.0", path = "../fontir" }
-glyphs2fontir = { version = "2.0.0", path = "../glyphs2fontir" }
-fontra2fontir = { version = "0.6.0", path = "../fontra2fontir" }
-ufo2fontir = { version = "2.0.0", path = "../ufo2fontir" }
+fontdrasil = { version = "3.0.0", path = "../fontdrasil" }
+fontbe = { version = "3.0.0", path = "../fontbe" }
+fontir = { version = "3.0.0", path = "../fontir" }
+glyphs2fontir = { version = "3.0.0", path = "../glyphs2fontir" }
+fontra2fontir = { version = "0.7.0", path = "../fontra2fontir" }
+ufo2fontir = { version = "3.0.0", path = "../ufo2fontir" }
 
 bitflags.workspace = true
 
