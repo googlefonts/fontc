@@ -413,7 +413,7 @@ pub(crate) fn to_ir_static_metadata(
     for stat_axis in stat_axes.iter_mut() {
         stat_axis.labels = to_ir_axis_value_labels(font_data, stat_axis.tag);
     }
-    static_metadata.set_stat(stat_axes, font_data.axes.elided_fallback_name.clone());
+    static_metadata.set_stat(stat_axes, font_data.axes.elided_fallback_name.clone())?;
     Ok(static_metadata)
 }
 
@@ -2186,7 +2186,7 @@ mod tests {
         assert!(!convert("VG_4E00_00").axes().is_empty());
         // The composite with variable components.
         let uni4e00 = convert("uni4E00");
-        let default = uni4e00.default_instance();
+        let default = uni4e00.default_instance().unwrap();
         assert!(!default.components.is_empty());
         assert!(
             default
@@ -2369,7 +2369,7 @@ mod tests {
         // ayah.005 has two components without a location, and no base varies.
         let font_data = Font::load(&testdata_dir().join("Raqq.fontra")).unwrap();
         let glyph = glyph_to_ir(&font_data, "ayah.005");
-        let components = &glyph.default_instance().components;
+        let components = &glyph.default_instance().unwrap().components;
         assert_eq!(2, components.len());
         assert!(components.iter().all(|c| !c.is_variable()));
     }
@@ -2414,6 +2414,7 @@ mod tests {
         assert!(
             glyph
                 .default_instance()
+                .unwrap()
                 .components
                 .iter()
                 .all(|c| c.is_variable())
@@ -2446,10 +2447,10 @@ mod tests {
         );
         let entry = &anchors.anchors[0];
         assert!(entry.is_cursive());
-        assert_eq!(kurbo::Point::new(100.0, 0.0), entry.default_pos());
+        assert_eq!(Some(kurbo::Point::new(100.0, 0.0)), entry.default_pos());
         let kasra = &anchors.anchors[2];
         assert!(!kasra.is_mark());
-        assert_eq!(kurbo::Point::new(50.0, -54.0), kasra.default_pos());
+        assert_eq!(Some(kurbo::Point::new(50.0, -54.0)), kasra.default_pos());
     }
 
     #[test]

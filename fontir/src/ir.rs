@@ -646,15 +646,18 @@ impl GlobalMetrics {
     ///
     /// This lower level of access is useful for interpolating the value at an
     /// invididual positition manually, and testing.
-    pub fn deltas(&self, metric: GlobalMetric) -> &ModelDeltas<f64> {
-        // We presume that ctor initializes for every GlobalMetric
-        self.0.get(&metric).unwrap()
+    pub fn deltas(&self, metric: GlobalMetric) -> Option<&ModelDeltas<f64>> {
+        self.0.get(&metric)
     }
 
     /// Get the explicit or interpolated value for a particular metric at a
     /// given location.
     pub fn get(&self, metric: GlobalMetric, pos: &NormalizedLocation) -> OrderedFloat<f64> {
-        let deltas = self.deltas(metric);
+        let Some(deltas) = self.deltas(metric) else {
+            // UNREACHABLE: GlobalMetrics::new initializes an entry for every GlobalMetric variant.
+            log::error!("global metrics missing deltas for {metric:?}; returning 0.0");
+            return OrderedFloat(0.0);
+        };
 
         VariationModel::empty()
             // the 'self' param of this method is only used to get extrapolation
@@ -1215,11 +1218,16 @@ impl FeatureSources {
     /// The first entry is the one we treat as the default master's; see
     /// [`FeatureSources::default_source`].
     ///
-    /// Panics if `sources` is empty; a font always has at least one (possibly
-    /// [`FeaturesSource::Empty`]) source.
-    pub fn new(sources: Vec<MasterFeaSource>) -> Self {
-        assert!(!sources.is_empty(), "a font always has a default source");
-        FeatureSources { sources }
+    /// Returns an error if `sources` is empty; a font always has at least one
+    /// (possibly [`FeaturesSource::Empty`]) source.
+    pub fn new(sources: Vec<MasterFeaSource>) -> Result<Self, Error> {
+        if sources.is_empty() {
+            return Err(Error::InvalidEntry(
+                "features",
+                "a font always has a default source".to_string(),
+            ));
+        }
+        Ok(FeatureSources { sources })
     }
 
     /// The source used to compile everything that is not per-master.
@@ -1453,12 +1461,11 @@ pub struct Anchor {
 }
 
 impl Anchor {
-    pub fn default_pos(&self) -> Point {
+    pub fn default_pos(&self) -> Option<Point> {
         self.positions
             .iter()
             .find(|(loc, _)| loc.is_default())
             .map(|(_, p)| *p)
-            .unwrap()
     }
 
     /// If this is a mark, base, or ligature anchor, return the group name
@@ -1715,8 +1722,8 @@ impl Glyph {
         self.lowering = lowering;
     }
 
-    pub fn default_instance(&self) -> &GlyphInstance {
-        self.sources.get(&self.default_location).unwrap()
+    pub fn default_instance(&self) -> Option<&GlyphInstance> {
+        self.sources.get(&self.default_location)
     }
 
     pub fn default_location(&self) -> &NormalizedLocation {

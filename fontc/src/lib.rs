@@ -937,7 +937,8 @@ mod tests {
             .find(|a| a.original_name == "entry")
             .expect("entry anchor");
         assert!(entry.is_cursive());
-        assert_eq!((100.0, 0.0), (entry.default_pos().x, entry.default_pos().y));
+        let pos = entry.default_pos().unwrap();
+        assert_eq!((100.0, 0.0), (pos.x, pos.y));
         // The curs and mark features come from the anchors.
         let font = result.font();
         let gpos = font.gpos().expect("GPOS");
@@ -1137,7 +1138,7 @@ mod tests {
             .iter()
             .find(|a| a.original_name == "connect")
             .expect("connect anchor");
-        assert_eq!(455.0, connect.default_pos().x);
+        assert_eq!(455.0, connect.default_pos().unwrap().x);
         let mut xs: Vec<_> = connect
             .positions
             .iter()
@@ -1338,8 +1339,15 @@ mod tests {
     #[test]
     fn resolve_contour_and_composite_glyph_in_non_legacy_mode() {
         let (result, glyph) = build_contour_and_composite_glyph(false);
-        assert!(glyph.default_instance().contours.is_empty(), "{glyph:?}");
-        assert_eq!(2, glyph.default_instance().components.len(), "{glyph:?}");
+        assert!(
+            glyph.default_instance().unwrap().contours.is_empty(),
+            "{glyph:?}"
+        );
+        assert_eq!(
+            2,
+            glyph.default_instance().unwrap().components.len(),
+            "{glyph:?}"
+        );
 
         let RawGlyph::Composite(glyph) = result.read_be_glyph(glyph.name.as_str()) else {
             panic!("Expected a simple glyph");
@@ -1353,8 +1361,15 @@ mod tests {
     #[test]
     fn resolve_contour_and_composite_glyph_in_legacy_mode() {
         let (result, glyph) = build_contour_and_composite_glyph(true);
-        assert!(glyph.default_instance().components.is_empty(), "{glyph:?}");
-        assert_eq!(2, glyph.default_instance().contours.len(), "{glyph:?}");
+        assert!(
+            glyph.default_instance().unwrap().components.is_empty(),
+            "{glyph:?}"
+        );
+        assert_eq!(
+            2,
+            glyph.default_instance().unwrap().contours.len(),
+            "{glyph:?}"
+        );
 
         let RawGlyph::Simple(glyph) = result.read_be_glyph(glyph.name.as_str()) else {
             panic!("Expected a simple glyph");
@@ -3210,6 +3225,7 @@ mod tests {
                 .glyphs
                 .get(&FeWorkIdentifier::Glyph(name.into()))
                 .default_instance()
+                .unwrap()
                 .width
         };
         for (name, expected) in [
@@ -3421,7 +3437,7 @@ mod tests {
                 let names: Vec<_> = anchors.anchors.iter().map(|a| &a.original_name).collect();
                 panic!("composite should have a 'bottom' anchor (renamed from base's 'top'), found: {names:?}")
             });
-        let pos = bottom.default_pos();
+        let pos = bottom.default_pos().unwrap();
         assert_eq!(
             (pos.x as i32, pos.y as i32),
             (217, 329),
@@ -4587,7 +4603,7 @@ mod tests {
         let default_result = TestCompile::compile_source(source);
 
         let ir_glyph = default_result.read_ir_glyph("hyphen");
-        let ir_default_instance = ir_glyph.default_instance();
+        let ir_default_instance = ir_glyph.default_instance().unwrap();
         assert_eq!(
             &ir_default_instance.contours[0].to_svg(),
             "M131,330 L131,250 L470,250 L470,330 L131,330 Z"
@@ -5400,6 +5416,7 @@ mod tests {
         assert!(
             !fe_hyphen_consumer
                 .default_instance()
+                .unwrap()
                 .components
                 .iter()
                 .any(|c| c.base == "hyphen"),
@@ -5553,6 +5570,7 @@ mod tests {
             assert!(
                 fe_glyph
                     .default_instance()
+                    .unwrap()
                     .components
                     .iter()
                     .all(|c| c.base == "glyph1"),
@@ -5814,6 +5832,7 @@ mod tests {
             .global_metrics
             .get()
             .deltas(GlobalMetric::StrikeoutSize)
+            .unwrap()
             .clone();
 
         let mut light = VariationRegion::default();
@@ -8174,7 +8193,14 @@ mod tests {
     #[test]
     fn open_corners_not_erased_after_corners() {
         let result = TestCompile::compile_source("glyphs3/OpenCornerAfterCorner.glyphs");
-        let svg = |name| result.read_ir_glyph(name).default_instance().contours[0].to_svg();
+        let svg = |name| {
+            result
+                .read_ir_glyph(name)
+                .default_instance()
+                .unwrap()
+                .contours[0]
+                .to_svg()
+        };
         let host = svg("host");
         assert_eq!(
             host,

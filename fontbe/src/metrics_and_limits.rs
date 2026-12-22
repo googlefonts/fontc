@@ -24,7 +24,7 @@ use write_fonts::{
 };
 
 use crate::{
-    error::Error,
+    error::{Error, GlyphProblem},
     orchestration::{AnyWorkId, BeWork, Context, Glyph, WorkId},
 };
 
@@ -325,29 +325,27 @@ impl Work<Context, AnyWorkId, Error> for MetricAndLimitWork {
             .at(static_metadata.default_location());
 
         // Collate horizontal metrics
-        let builder =
-            glyph_order
-                .iter()
-                .fold(MetricsBuilder::default(), |mut builder, (_gid, gn)| {
-                    // https://github.com/googlefonts/ufo2ft/blob/2f11b0ff/Lib/ufo2ft/outlineCompiler.py#L741-L747
-                    let advance: u16 = context
-                        .ir
-                        .get_glyph(gn.clone())
-                        .default_instance()
-                        .width
-                        .ot_round();
+        let mut builder = MetricsBuilder::default();
+        for (_gid, gn) in glyph_order.iter() {
+            // https://github.com/googlefonts/ufo2ft/blob/2f11b0ff/Lib/ufo2ft/outlineCompiler.py#L741-L747
+            let advance: u16 = context
+                .ir
+                .get_glyph(gn.clone())
+                .default_instance()
+                .ok_or_else(|| Error::GlyphError(gn.clone(), GlyphProblem::MissingDefault))?
+                .width
+                .ot_round();
 
-                    let glyph = context.glyphs.get(&WorkId::GlyfFragment(gn.clone()).into());
+            let glyph = context.glyphs.get(&WorkId::GlyfFragment(gn.clone()).into());
 
-                    let side_bearing = glyph.data.bbox().map(|bbox| bbox.x_min).unwrap_or_default();
-                    let bounds_advance = glyph
-                        .data
-                        .bbox()
-                        .map(|bbox| bbox.x_max as i32 - bbox.x_min as i32);
+            let side_bearing = glyph.data.bbox().map(|bbox| bbox.x_min).unwrap_or_default();
+            let bounds_advance = glyph
+                .data
+                .bbox()
+                .map(|bbox| bbox.x_max as i32 - bbox.x_min as i32);
 
-                    builder.update(advance, side_bearing, bounds_advance);
-                    builder
-                });
+            builder.update(advance, side_bearing, bounds_advance);
+        }
 
         let metrics = builder.build();
 

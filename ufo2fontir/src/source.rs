@@ -2031,7 +2031,7 @@ fn group_fea_files(
         );
     }
 
-    Ok(FeatureSources::new(sources))
+    FeatureSources::new(sources)
 }
 
 /// Build the kern-group partition for a single source.

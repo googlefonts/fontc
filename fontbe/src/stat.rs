@@ -222,7 +222,7 @@ mod tests {
                 ..StatAxis::from_axis(axis)
             })
             .collect();
-        static_metadata.set_stat(stat_axes, None);
+        static_metadata.set_stat(stat_axes, None).unwrap();
         static_metadata
     }
 
@@ -349,7 +349,9 @@ mod tests {
                 labels: vec![label("Italic", 1.0)],
             },
         ];
-        static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
+        static_metadata
+            .set_stat(stat_axes, Some("Regular".to_string()))
+            .unwrap();
         static_metadata
     }
 
@@ -421,10 +423,12 @@ mod tests {
     #[test]
     fn stat_axes_without_fvar_axes() {
         let mut static_metadata = static_metadata(&[], &[]);
-        static_metadata.set_stat(
-            vec![StatAxis::from_axis(&axis("wght", 400.0, 400.0, 400.0))],
-            None,
-        );
+        static_metadata
+            .set_stat(
+                vec![StatAxis::from_axis(&axis("wght", 400.0, 400.0, 400.0))],
+                None,
+            )
+            .unwrap();
         assert!(generate_stat(&static_metadata, None).is_some());
     }
 

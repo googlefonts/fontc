@@ -21,6 +21,7 @@ use fontdrasil::{
 };
 
 use super::feature_writers::FeatureWriterSpec;
+use crate::error::Error;
 /// Glyph names mapped to postscript names
 pub type PostscriptNames = HashMap<GlyphName, GlyphName>;
 
@@ -639,7 +640,11 @@ impl StaticMetadata {
     /// registers fvar axis names there (#1502), which STAT then shares.
     /// <https://github.com/fonttools/fonttools/blob/7af8bf5cbf/Lib/fontTools/otlLib/builder.py#L3044-L3050>
     /// <https://github.com/fonttools/fonttools/blob/7af8bf5cbf/Lib/fontTools/otlLib/builder.py#L3156-L3160>
-    pub fn set_stat(&mut self, stat_axes: Vec<StatAxis>, elided_fallback_name: Option<String>) {
+    pub fn set_stat(
+        &mut self,
+        stat_axes: Vec<StatAxis>,
+        elided_fallback_name: Option<String>,
+    ) -> Result<(), Error> {
         let mut name_id_gen = self
             .names
             .keys()
@@ -653,20 +658,23 @@ impl StaticMetadata {
             .map(|(name, ids)| (name.to_owned(), ids))
             .collect();
         let mut new_names = Vec::new();
-        let mut register_if_new = |name: &str, min_name_id: NameId| {
+        let mut register_if_new = |name: &str, min_name_id: NameId| -> Result<(), Error> {
             if reusable_names
                 .get(name)
                 .is_some_and(|ids| ids.last().is_some_and(|id| *id >= min_name_id))
             {
-                return;
+                return Ok(());
             }
-            name_id_gen += 1;
+            name_id_gen = name_id_gen
+                .checked_add(1)
+                .ok_or_else(|| Error::InvalidEntry("name", "name ID overflow".to_string()))?;
             let name_id = NameId::new(name_id_gen);
             reusable_names
                 .entry(name.to_owned())
                 .or_default()
                 .insert(name_id);
             new_names.push((NameKey::new(name_id), name.to_owned()));
+            Ok(())
         };
         let any_name_id = NameId::new(0);
         let font_specific_name_id = NameId::new(256);
@@ -674,17 +682,18 @@ impl StaticMetadata {
             .as_deref()
             .filter(|_| !stat_axes.is_empty())
         {
-            register_if_new(name, any_name_id);
+            register_if_new(name, any_name_id)?;
         }
         for axis in stat_axes.iter() {
-            register_if_new(&axis.name, font_specific_name_id);
+            register_if_new(&axis.name, font_specific_name_id)?;
             for label in axis.labels.iter() {
-                register_if_new(&label.name, any_name_id);
+                register_if_new(&label.name, any_name_id)?;
             }
         }
         self.names.extend(new_names);
         self.misc.stat_axes = stat_axes;
         self.misc.elided_fallback_name = elided_fallback_name;
+        Ok(())
     }
 
     /// The default on every source axis, point axes included.
@@ -879,7 +888,9 @@ mod tests {
         let mut static_metadata = test_static_metadata();
         let before = static_metadata.names.len();
 
-        static_metadata.set_stat(Vec::new(), Some("Regular".to_string()));
+        static_metadata
+            .set_stat(Vec::new(), Some("Regular".to_string()))
+            .unwrap();
 
         assert_eq!(before, static_metadata.names.len());
     }
@@ -899,7 +910,9 @@ mod tests {
             ..StatAxis::from_axis(static_metadata.axes.iter().next().unwrap())
         }];
 
-        static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
+        static_metadata
+            .set_stat(stat_axes, Some("Regular".to_string()))
+            .unwrap();
 
         assert_eq!(before, static_metadata.names.len());
         assert_eq!(
@@ -964,7 +977,9 @@ mod tests {
             },
         ];
 
-        static_metadata.set_stat(stat_axes.clone(), Some("Regular".to_string()));
+        static_metadata
+            .set_stat(stat_axes.clone(), Some("Regular".to_string()))
+            .unwrap();
 
         let reverse_names = static_metadata.reverse_names();
         // The fallback comes first and is new; the wght label reuses it
@@ -981,7 +996,9 @@ mod tests {
 
         // Setting the same STAT again registers nothing new
         let before = static_metadata.names.len();
-        static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
+        static_metadata
+            .set_stat(stat_axes, Some("Regular".to_string()))
+            .unwrap();
         assert_eq!(before, static_metadata.names.len());
     }
 
@@ -996,7 +1013,9 @@ mod tests {
             labels: vec![label("Wide", 200.0)],
         }];
 
-        static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
+        static_metadata
+            .set_stat(stat_axes, Some("Regular".to_string()))
+            .unwrap();
 
         assert_eq!(before + 2, static_metadata.names.len());
         let reverse_names = static_metadata.reverse_names();
@@ -1014,5 +1033,26 @@ mod tests {
             [one, two, tre].into_iter().collect::<ConditionSet>(),
             [two, tre, one].into_iter().collect()
         );
+    }
+
+    #[test]
+    fn set_stat_returns_err_without_mutating_on_name_id_overflow() {
+        let mut static_metadata = test_static_metadata();
+        static_metadata
+            .names
+            .insert(NameKey::new(NameId::new(u16::MAX)), "MaxName".to_string());
+        let names_before = static_metadata.names.clone();
+        let stat_axes_before = static_metadata.misc.stat_axes.clone();
+        let stat_axes = vec![StatAxis {
+            tag: Tag::new(b"opsz"),
+            name: "Optical Size".to_string(),
+            labels: Vec::new(),
+        }];
+
+        let result = static_metadata.set_stat(stat_axes, None);
+
+        assert!(matches!(result, Err(Error::InvalidEntry("name", _))));
+        assert_eq!(static_metadata.names, names_before);
+        assert_eq!(static_metadata.misc.stat_axes, stat_axes_before);
     }
 }
