@@ -3,13 +3,13 @@ use crate::{
     ParseTree,
     parse::{FileId, SourceList},
 };
-use std::{convert::TryInto, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 /// A span of a source file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
-    start: u32,
-    end: u32,
+    start: usize,
+    end: usize,
 }
 
 /// A diagnostic level
@@ -54,7 +54,7 @@ pub struct DiagnosticSet {
 impl Span {
     /// Convert this span to a `Range<usize>`
     pub fn range(&self) -> Range<usize> {
-        self.start as usize..self.end as usize
+        self.start..self.end
     }
 }
 
@@ -70,8 +70,8 @@ impl Diagnostic {
             message: Message {
                 text: message.into(),
                 span: Span {
-                    start: range.start.try_into().unwrap(),
-                    end: range.end.try_into().unwrap(),
+                    start: range.start,
+                    end: range.end,
                 },
                 file,
             },

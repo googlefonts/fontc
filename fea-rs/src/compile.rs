@@ -13,6 +13,7 @@ use self::{
 use self::error::UfoGlyphOrderError;
 
 pub use compiler::Compiler;
+pub use error::{BinaryBuildError, DuplicateFeatureVariations};
 pub use feature_writer::{
     FeatureBuilder, FeatureProvider, InsertionPoint, NopFeatureProvider, PendingLookup,
 };
@@ -197,5 +198,47 @@ mod tests {
         assert_eq!(glyph_map.get("space"), Some(GlyphId16::new(1)));
         assert_eq!(glyph_map.get("e.fina"), Some(GlyphId16::new(214)));
         assert!(!glyph_map.contains("e.nada"));
+    }
+
+    #[test]
+    fn validate_and_compile_reject_incomplete_language_system() {
+        // Arrange
+        let (tree, _parse_errors) = crate::parse::parse_string("languagesystem DFLT ;");
+        let glyph_map = GlyphMap::new([".notdef", "a", "b"]).unwrap();
+
+        // Act
+        let validation = validate::<NopVariationInfo>(&tree, &glyph_map, None);
+        let compilation = compile::<NopVariationInfo, NopFeatureProvider>(
+            &tree,
+            &glyph_map,
+            None,
+            None,
+            Opts::default(),
+        );
+
+        // Assert
+        assert!(validation.has_errors());
+        assert!(compilation.is_err());
+    }
+
+    #[test]
+    fn validate_and_compile_reject_incomplete_feature() {
+        // Arrange
+        let (tree, _parse_errors) = crate::parse::parse_string("feature { sub a by b; } liga;");
+        let glyph_map = GlyphMap::new([".notdef", "a", "b"]).unwrap();
+
+        // Act
+        let validation = validate::<NopVariationInfo>(&tree, &glyph_map, None);
+        let compilation = compile::<NopVariationInfo, NopFeatureProvider>(
+            &tree,
+            &glyph_map,
+            None,
+            None,
+            Opts::default(),
+        );
+
+        // Assert
+        assert!(validation.has_errors());
+        assert!(compilation.is_err());
     }
 }

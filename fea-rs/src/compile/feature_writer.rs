@@ -20,7 +20,7 @@ use crate::{
 };
 
 use super::{
-    CaretValue,
+    CaretValue, DuplicateFeatureVariations,
     features::{AllFeatures, FeatureLookups},
     language_system::{DefaultLanguageSystems, LanguageSystem},
     lookups::{
@@ -210,6 +210,11 @@ impl<'a> FeatureBuilder<'a> {
         self.features.entry(key).or_default().base = lookups;
     }
 
+    /// Returns `true` if feature variations have already been added to this builder.
+    pub fn has_feature_variations(&self) -> bool {
+        self.feature_variations.is_some()
+    }
+
     /// Add feature variations.
     ///
     /// The variations will be added to each feature in `tags`.
@@ -219,16 +224,21 @@ impl<'a> FeatureBuilder<'a> {
     ///   added to them.
     /// - if none exist, a new feature will be registered for the default
     ///   language systems, and the variations will be added to these features.
+    ///
+    /// Returns an error if feature variations have already been added.
     pub fn add_feature_variations(
         &mut self,
         features: Vec<Tag>,
         conditions: Vec<(ConditionSet, Vec<LookupId>)>,
-    ) {
-        assert!(self.feature_variations.is_none(), "can only be added once");
+    ) -> Result<(), DuplicateFeatureVariations> {
+        if self.feature_variations.is_some() {
+            return Err(DuplicateFeatureVariations);
+        }
         self.feature_variations = Some(RawFeatureVariations {
             features,
             conditions,
-        })
+        });
+        Ok(())
     }
 
     /// Force a generated feature to be appended, ignoring any insertion marker.
@@ -1123,5 +1133,22 @@ mod tests {
         let mut all_feats = AllFeatures::default();
         external.merge_into(&mut all, &mut all_feats, &markers);
         assert_eq!(all_feats.feature_order_for_test(), [BLWM, MKMK, ABVM]);
+    }
+
+    #[test]
+    fn add_feature_variations_rejects_second_call() {
+        // Arrange
+        let lang_systems = DefaultLanguageSystems::default();
+        let mut tables = Tables::default();
+        let mut mark_filter_sets = HashMap::new();
+        let mut builder = FeatureBuilder::new(&lang_systems, &mut tables, &mut mark_filter_sets);
+
+        // Act
+        let first = builder.add_feature_variations(vec![Tag::new(b"rvrn")], vec![]);
+        let second = builder.add_feature_variations(vec![Tag::new(b"rvrn")], vec![]);
+
+        // Assert
+        assert_eq!(first, Ok(()));
+        assert_eq!(second, Err(crate::compile::DuplicateFeatureVariations));
     }
 }

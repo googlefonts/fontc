@@ -19,6 +19,7 @@ use write_fonts::{
     types::{GlyphId16, NameId, Tag},
 };
 
+use super::BinaryBuildError;
 use super::Opts;
 use super::feature_writer::InsertionPoint;
 use super::tables::DEBG_TAG;
@@ -479,11 +480,15 @@ impl Compilation {
     /// This is a convenience method used for things like testing; if you are
     /// building a font compiler you will probably prefer to manipulate the
     /// generated tables directly.
-    pub fn to_binary(&self, glyph_map: &GlyphMap) -> Result<Vec<u8>, BuilderError> {
+    pub fn to_binary(&self, glyph_map: &GlyphMap) -> Result<Vec<u8>, BinaryBuildError> {
         // because we often inspect our output with ttx, and ttx fails if maxp is
         // missing, we create a maxp table.
         let mut builder = self.to_font_builder()?;
-        let maxp = Maxp::new(glyph_map.len().try_into().unwrap());
+        let num_glyphs =
+            u16::try_from(glyph_map.len()).map_err(|_| BinaryBuildError::TooManyGlyphs {
+                found: glyph_map.len(),
+            })?;
+        let maxp = Maxp::new(num_glyphs);
         builder.add_table(&maxp)?;
         if self.opts.make_post_table {
             let post = glyph_map.make_post_table();
@@ -504,4 +509,33 @@ fn sort_feature_variations(
             Some(condition) => order_fn(condition),
             None => order_fn(&Default::default()),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use crate::GlyphMap;
+    use crate::compile::{BinaryBuildError, Compiler, NopFeatureProvider, NopVariationInfo};
+
+    #[test]
+    fn to_binary_returns_too_many_glyphs_for_65536_glyph_map() {
+        // Arrange: GlyphMap permits GIDs 0..=65535 (65,536 glyphs), which exceeds maxp's u16 count.
+        let glyph_map = GlyphMap::new(0u16..=u16::MAX).unwrap();
+        let compilation =
+            Compiler::<NopFeatureProvider, NopVariationInfo>::new("root.fea", &glyph_map)
+                .with_resolver(|_: &Path| Ok(Arc::from("")))
+                .compile()
+                .unwrap();
+
+        // Act
+        let result = compilation.to_binary(&glyph_map);
+
+        // Assert
+        assert!(matches!(
+            result,
+            Err(BinaryBuildError::TooManyGlyphs { found: 65536 })
+        ));
+    }
 }

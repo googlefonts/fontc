@@ -535,18 +535,17 @@ impl Root {
 
 impl LanguageSystem {
     /// The script tag
-    pub fn script(&self) -> Tag {
-        self.inner.iter_children().find_map(Tag::cast).unwrap()
+    pub fn script(&self) -> Option<Tag> {
+        self.inner.iter_children().find_map(Tag::cast)
     }
 
     /// The language tag
-    pub fn language(&self) -> Tag {
+    pub fn language(&self) -> Option<Tag> {
         self.inner
             .iter_children()
             .skip_while(|t| t.kind() != Kind::Tag)
             .skip(1)
             .find_map(Tag::cast)
-            .unwrap()
     }
 }
 
@@ -740,8 +739,10 @@ impl FloatLike {
 
 impl Feature {
     /// The name (tag) of this feature (kern, merk, etc)
-    pub fn tag(&self) -> Tag {
-        self.iter().find_map(Tag::cast).unwrap()
+    pub fn tag(&self) -> Option<Tag> {
+        self.iter()
+            .take_while(|t| t.kind() != Kind::LBrace)
+            .find_map(Tag::cast)
     }
 
     /// only expected in `aalt`
@@ -1961,5 +1962,30 @@ impl GlyphsAppPredicateValue {
                 text
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use write_fonts::types::Tag as RawTag;
+
+    use super::{AstNode, LanguageSystem};
+    use crate::parse::parse_string;
+
+    #[test]
+    fn language_system_missing_language_tag_returns_none() {
+        // Arrange: error-recovered languagesystem node containing only the script tag.
+        let (tree, _) = parse_string("languagesystem DFLT ;");
+        let root = tree.typed_root();
+        let stmt = root.statements().next().unwrap();
+        let lang_sys = LanguageSystem::cast(stmt).unwrap();
+
+        // Act
+        let script = lang_sys.script().map(|t| t.to_raw());
+        let language = lang_sys.language();
+
+        // Assert
+        assert_eq!(script, Some(RawTag::new(b"DFLT")));
+        assert!(language.is_none());
     }
 }

@@ -133,6 +133,10 @@ fn make_substitution_lookups<'a>(
 
 impl FeatureProvider for FeatureVariationsProvider {
     fn add_features(&self, builder: &mut FeatureBuilder) {
+        if builder.has_feature_variations() {
+            log::error!("feature variations already added; skipping duplicate variations");
+            return;
+        }
         // if only one feature and it is rvrn, add lookups to front of lookup list
         let add_lookups_at_front = matches!(self.tags.as_slice(), &[RVRN]);
         let lookup_ids = self
@@ -151,7 +155,9 @@ impl FeatureProvider for FeatureVariationsProvider {
                 )
             })
             .collect::<Vec<_>>();
-        builder.add_feature_variations(self.tags.clone(), conditions);
+        if let Err(err) = builder.add_feature_variations(self.tags.clone(), conditions) {
+            log::error!("{err}");
+        }
     }
 }
 

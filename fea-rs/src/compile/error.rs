@@ -57,6 +57,31 @@ pub enum GlyphOrderError {
     TooManyGlyphs { found: u32 },
 }
 
+/// An error that occurs when assembling compiled tables into a binary font.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BinaryBuildError {
+    /// Writing a table into the font builder failed.
+    #[error(transparent)]
+    Builder(#[from] BuilderError),
+    /// The glyph map contains more glyphs than can be represented in `maxp` (`u16::MAX`).
+    #[error(
+        "glyph map contains too many glyphs ({found}); maximum is {}",
+        u16::MAX
+    )]
+    TooManyGlyphs {
+        /// Number of glyphs in the glyph map.
+        found: usize,
+    },
+}
+
+/// An error returned when [`FeatureBuilder::add_feature_variations`] is called more than once.
+///
+/// [`FeatureBuilder::add_feature_variations`]: super::FeatureBuilder::add_feature_variations
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("feature variations can only be added once")]
+pub struct DuplicateFeatureVariations;
+
 /// An error reported by the compiler
 #[derive(Debug, thiserror::Error)]
 #[allow(missing_docs)]
@@ -71,7 +96,7 @@ pub enum CompilerError {
     #[error("FEA compilation failed with {} errors", .0.messages.len())]
     CompilationFail(DiagnosticSet),
     #[error(transparent)]
-    WriteFail(#[from] BuilderError),
+    WriteFail(#[from] BinaryBuildError),
 }
 
 impl CompilerError {

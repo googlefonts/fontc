@@ -836,10 +836,16 @@ fn get_fea_language_systems(ast: &ParseTree) -> BTreeMap<Tag, Vec<Tag>> {
         .statements()
         .filter_map(LanguageSystem::cast)
     {
-        languages_by_script
-            .entry(langsys.script().to_raw())
-            .or_insert(Vec::new())
-            .push(langsys.language().to_raw())
+        if let (Some(script), Some(language)) = (langsys.script(), langsys.language()) {
+            languages_by_script
+                .entry(script.to_raw())
+                .or_insert(Vec::new())
+                .push(language.to_raw());
+        } else {
+            // UNREACHABLE: fontbe only receives error-free FEA parse trees, where
+            // LanguageSystem always contains both script and language tag tokens.
+            log::error!("language system missing script or language token");
+        }
     }
     languages_by_script
 }
@@ -920,7 +926,12 @@ fn feature_writer_todo_list(
         .statements()
         .filter_map(typed::Feature::cast)
     {
-        let tag = feature.tag().to_raw();
+        let Some(tag) = feature.tag().map(|t| t.to_raw()) else {
+            // UNREACHABLE: fontbe only receives error-free FEA parse trees, where
+            // Feature always contains a tag token.
+            log::error!("feature missing tag token");
+            continue;
+        };
         if wanted_set.contains(&tag) {
             *existing_features.entry(tag).or_insert(false) |= feature.has_insert_marker();
         }

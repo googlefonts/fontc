@@ -137,8 +137,13 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     }
 
     fn validate_language_system(&mut self, node: &typed::LanguageSystem) {
-        let script = node.script();
-        let lang = node.language();
+        let (Some(script), Some(lang)) = (node.script(), node.language()) else {
+            self.error(
+                node.range(),
+                "languagesystem statement missing script or language tag",
+            );
+            return;
+        };
 
         if script.text() == "DFLT" && lang.text() == "dflt" && !self.default_lang_systems.is_empty()
         {
@@ -634,7 +639,10 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     // decls: 'markClass', GCLASS}
     // special: 'feature', 'parameters', 'featureNames', 'cvParameters', 'sizemenuname'
     fn validate_feature(&mut self, node: &typed::Feature) {
-        let tag = node.tag();
+        let Some(tag) = node.tag() else {
+            self.error(node.range(), "feature block missing tag");
+            return;
+        };
         let tag_raw = tag.to_raw();
         self.all_features.insert(tag_raw);
 
@@ -841,7 +849,10 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
 
         match param {
             None => self.error(
-                node.tag().range(),
+                node.tag().map(|t| t.range()).unwrap_or_else(|| {
+                    // UNREACHABLE: validate_feature already verified node.tag() == Some(SIZE).
+                    node.range()
+                }),
                 "size feature must include a 'parameters' statement",
             ),
             Some(param) => {
