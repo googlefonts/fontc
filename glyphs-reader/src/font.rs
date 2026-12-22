@@ -1917,7 +1917,9 @@ impl RawLayer {
         // In Glyphs v2, 'brace' or intermediate layer coordinates are stored in the
         // layer name as comma-separated values inside braces
         let mut brace_coordinates = Vec::new();
-        if let (Some(start), Some(end)) = (self.name.find('{'), self.name.find('}')) {
+        if let (Some(start), Some(end)) = (self.name.find('{'), self.name.find('}'))
+            && start < end
+        {
             let mut tokenizer = Tokenizer::new(&self.name[start..=end]);
             // we don't want this to fail, technically '{foobar}' is valid inside a
             // layer name which is not meant to specify intermediate coordinates.
@@ -2369,18 +2371,31 @@ impl GlyphsV2OrderedAxes for RawInstance {
     }
 }
 
-fn parse_node_from_string(value: &str) -> Node {
+fn parse_node_from_string(value: &str) -> Result<Node, crate::plist::Error> {
+    use crate::plist::Error;
     let mut spl = value.splitn(3, ' ');
-    let x = spl.next().unwrap().parse().unwrap();
-    let y = spl.next().unwrap().parse().unwrap();
+    let x = spl
+        .next()
+        .ok_or_else(|| Error::Parse(format!("missing x in node '{value}'")))?
+        .parse()
+        .map_err(|_| Error::ExpectedNumber)?;
+    let y = spl
+        .next()
+        .ok_or_else(|| Error::Parse(format!("missing y in node '{value}'")))?
+        .parse()
+        .map_err(|_| Error::ExpectedNumber)?;
     let pt = Point::new(x, y);
-    let mut raw_node_type = spl.next().unwrap();
+    let mut raw_node_type = spl
+        .next()
+        .ok_or_else(|| Error::Parse(format!("missing node type in node '{value}'")))?;
     // drop the userData dict, we don't use it for compilation
-    if raw_node_type.contains('{') {
-        raw_node_type = raw_node_type.split('{').next().unwrap().trim_end();
+    if let Some((before, _)) = raw_node_type.split_once('{') {
+        raw_node_type = before.trim_end();
     }
-    let node_type = raw_node_type.parse().unwrap();
-    Node { pt, node_type }
+    let node_type = raw_node_type
+        .parse()
+        .map_err(|e: String| Error::Parse(e))?;
+    Ok(Node { pt, node_type })
 }
 
 fn parse_node_from_tokenizer(tokenizer: &mut Tokenizer<'_>) -> Result<Node, crate::plist::Error> {
@@ -2435,8 +2450,8 @@ impl FromPlist for Node {
         use crate::plist::Error;
         let tok = tokenizer.lex()?;
         let node = match &tok {
-            Token::Atom(value) => parse_node_from_string(value),
-            Token::String(value) => parse_node_from_string(value),
+            Token::Atom(value) => parse_node_from_string(value)?,
+            Token::String(value) => parse_node_from_string(value)?,
             Token::OpenParen => {
                 let node = parse_node_from_tokenizer(tokenizer)?;
                 tokenizer.eat(b')')?;
@@ -3149,9 +3164,12 @@ fn make_glyph_order(
 }
 
 // glyphs2 uses hex, glyphs3 uses base10
-fn parse_codepoint_str(s: &str, radix: u32) -> Vec<u32> {
+fn parse_codepoint_str(s: &str, radix: u32) -> Result<Vec<u32>, Error> {
     s.split(',')
-        .map(|cp| u32::from_str_radix(cp, radix).unwrap())
+        .map(|cp| {
+            u32::from_str_radix(cp, radix)
+                .map_err(|_| Error::BadValue(format!("invalid unicode codepoint '{cp}'")))
+        })
         .collect()
 }
 
@@ -3260,7 +3278,7 @@ fn user_to_design_from_axis_mapping(
 
 fn user_to_design_from_axis_location(
     from: &mut RawFont,
-) -> Option<BTreeMap<String, AxisUserToDesignMap>> {
+) -> Result<Option<BTreeMap<String, AxisUserToDesignMap>>, Error> {
     // glyphsLib only trusts Axis Location when all masters have it, match that
     // https://github.com/googlefonts/fontmake-rs/pull/83#discussion_r1065814670
     let master_locations: Vec<_> = from
@@ -3276,7 +3294,7 @@ fn user_to_design_from_axis_location(
                 from.font_master.len()
             );
         }
-        return None;
+        return Ok(None);
     }
 
     let mut axis_mappings: BTreeMap<String, AxisUserToDesignMap> = BTreeMap::new();
@@ -3289,7 +3307,13 @@ fn user_to_design_from_axis_location(
                 continue;
             };
             let user = axis_location.location;
-            let design = master.axes_values[idx];
+            let Some(&design) = master.axes_values.get(idx) else {
+                return Err(Error::StructuralError(format!(
+                    "Master '{}' missing axesValues entry for axis '{}'",
+                    master.name.as_deref().unwrap_or(&master.id),
+                    axis.name
+                )));
+            };
             // Last master wins, matching glyphsLib overwrite semantics:
             // https://github.com/googlefonts/glyphsLib/blob/71f487f9d24e/Lib/glyphsLib/builder/axes.py#L221
             let old = axis_mappings
@@ -3306,7 +3330,7 @@ fn user_to_design_from_axis_location(
             }
         }
     }
-    Some(axis_mappings)
+    Ok(Some(axis_mappings))
 }
 
 impl AxisUserToDesignMap {
@@ -3427,9 +3451,13 @@ impl UserToDesignMapping {
     /// From most to least preferred: Axis Mappings, Axis Location, mappings from instances, assume user == design
     ///
     /// <https://github.com/googlefonts/glyphsLib/blob/6f243c1f732ea1092717918d0328f3b5303ffe56/Lib/glyphsLib/builder/axes.py#L155>
-    fn new(from: &mut RawFont, instances: &[Instance], default_master_idx: usize) -> Self {
+    fn new(
+        from: &mut RawFont,
+        instances: &[Instance],
+        default_master_idx: usize,
+    ) -> Result<Self, Error> {
         let from_axis_mapping = user_to_design_from_axis_mapping(from);
-        let from_axis_location = user_to_design_from_axis_location(from);
+        let from_axis_location = user_to_design_from_axis_location(from)?;
         let from_instances_only = from_axis_mapping.is_none() && from_axis_location.is_none();
         let (result, incomplete_mapping) = match (from_axis_mapping, from_axis_location) {
             (Some(from_mapping), Some(..)) => {
@@ -3452,7 +3480,7 @@ impl UserToDesignMapping {
                 result.add_master_mappings_if_new(from);
             }
         }
-        result
+        Ok(result)
     }
 
     pub fn contains(&self, axis_name: &str) -> bool {
@@ -3619,7 +3647,11 @@ impl TryFrom<RawShape> for Shape {
         // See <https://github.com/schriftgestalt/GlyphsSDK/blob/Glyphs3/GlyphsFileFormat/GlyphsFileFormatv3.md#differences-between-version-2>
 
         let shape = if let Some(glyph_name) = from.glyph_name {
-            assert!(!glyph_name.is_empty(), "A pointless component");
+            if glyph_name.is_empty() {
+                return Err(Error::StructuralError(
+                    "Component has empty glyph name".to_string(),
+                ));
+            }
 
             // V3 vs v2: The transform entry has been replaced by angle, pos, scale and slant.
             let mut transform = if let Some(transform) = from.transform {
@@ -3739,23 +3771,24 @@ impl RawLayer {
                 let pos = if let Some(pos) = ra.pos {
                     pos
                 } else if let Some(raw) = ra.position {
-                    Point::parse_plist(&raw).unwrap()
+                    Point::parse_plist(&raw)?
                 } else {
                     Point::ZERO
                 };
-                Anchor { name: ra.name, pos }
+                Ok(Anchor { name: ra.name, pos })
             })
-            .collect();
+            .collect::<Result<Vec<_>, Error>>()?;
 
         let mut attributes = self.attributes;
         // convert v2 bracket layers (based on name) into AxisRule attrs
         if let Some(axis_rule) =
             AxisRule::from_layer_name(&self.name).filter(|_| format_version.is_v2())
         {
-            assert!(
-                attributes.axis_rules.is_empty(),
-                "glyphs v2 does not use axisRules attr"
-            );
+            if !attributes.axis_rules.is_empty() {
+                return Err(Error::StructuralError(
+                    "glyphs v2 bracket layer cannot also specify axisRules attr".to_string(),
+                ));
+            }
             attributes.axis_rules.push(axis_rule);
         }
         let smart_component_positions = if format_version.is_v2() {
@@ -3910,6 +3943,7 @@ impl RawGlyph {
             .unicode
             .filter(|RawCodepoints(s)| !s.is_empty())
             .map(|RawCodepoints(s)| parse_codepoint_str(&s, format_version.codepoint_radix()))
+            .transpose()?
             .unwrap_or_default();
 
         if (category.is_none() || sub_category.is_none() || production_name.is_none())
@@ -4199,7 +4233,12 @@ impl Instance {
                 continue;
             };
             let user = axis_location.location;
-            let design = value.axes_values[axis_index];
+            let Some(&design) = value.axes_values.get(axis_index) else {
+                return Err(Error::StructuralError(format!(
+                    "Instance '{}' missing axesValues entry for axis '{}'",
+                    value.name, axis_location.axis_name
+                )));
+            };
 
             axis_mappings
                 .entry(axis_location.axis_name.clone())
@@ -4249,22 +4288,27 @@ impl Instance {
         if !masters_have_axis_locations && !tags_done.contains("wdth") {
             // OS/2 width_class gets mapped to 'wdth' percent scale, see:
             // https://github.com/googlefonts/glyphsLib/blob/7041311e/Lib/glyphsLib/builder/constants.py#L222
-            add_mapping_if_new(
-                &mut axis_mappings,
-                axes,
-                "wdth",
-                value.axes_values.as_ref(),
-                value
-                    .width_class
-                    .as_ref()
-                    .map(|v| match WidthClass::try_from(u16::from_str(v).unwrap()) {
+            let width_percent = match value.width_class.as_deref() {
+                Some(v) => {
+                    let parsed = u16::from_str(v).map_err(|_| {
+                        Error::BadValue(format!("invalid widthClass '{v}' on instance '{}'", value.name))
+                    })?;
+                    match WidthClass::try_from(parsed) {
                         Ok(width_class) => width_class.to_percent(),
                         Err(err) => {
                             warn!("{err}");
                             100.0
                         }
-                    })
-                    .unwrap_or(100.0),
+                    }
+                }
+                None => 100.0,
+            };
+            add_mapping_if_new(
+                &mut axis_mappings,
+                axes,
+                "wdth",
+                value.axes_values.as_ref(),
+                width_percent,
             );
         }
 
@@ -4457,7 +4501,7 @@ impl Font {
         // is called, to avoid spurious "unknown custom parameter" warnings
         // https://github.com/googlefonts/fontc/issues/1682
         let default_master_idx = default_master_idx(&mut from);
-        let axis_mappings = UserToDesignMapping::new(&mut from, &instances, default_master_idx);
+        let axis_mappings = UserToDesignMapping::new(&mut from, &instances, default_master_idx)?;
 
         let mut custom_parameters = from.custom_parameters.to_custom_params()?;
 

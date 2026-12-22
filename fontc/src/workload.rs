@@ -286,23 +286,29 @@ impl Workload {
         self.insert_with_bookkeeping(job);
     }
 
-    fn complete_one(&mut self, id: AnyWorkId) {
+    fn complete_one(&mut self, id: AnyWorkId) -> Result<(), Error> {
         trace!("complete_one {id:?}");
         if self.jobs_pending.remove(&id).is_none() {
-            panic!("{id:?} completed but isn't pending!");
+            return Err(Error::InvalidWorkload(format!(
+                "{id:?} completed but isn't pending!"
+            )));
         }
         if !self.success.insert(id.clone()) {
-            panic!("Multiple completions of {id:?}");
+            return Err(Error::InvalidWorkload(format!(
+                "Multiple completions of {id:?}"
+            )));
         }
+        Ok(())
     }
 
-    fn mark_also_completed(&mut self, success: &AnyWorkId) {
+    fn mark_also_completed(&mut self, success: &AnyWorkId) -> Result<(), Error> {
         let Some(also_completed) = self.also_completes.get(success).cloned() else {
-            return;
+            return Ok(());
         };
         for id in also_completed {
-            self.complete_one(id);
+            self.complete_one(id)?;
         }
+        Ok(())
     }
 
     /// When BE glyph jobs are initially created they don't know enough to set fine grained dependencies
@@ -314,15 +320,22 @@ impl Workload {
     ///    * For example, flatten
     ///
     /// By minimizing dependencies we allow jobs to start earlier and execute with greater concurrency.
-    fn update_be_glyph_work(&mut self, fe_root: &FeContext, glyph_name: GlyphName) {
+    fn update_be_glyph_work(
+        &mut self,
+        fe_root: &FeContext,
+        glyph_name: GlyphName,
+    ) -> Result<(), Error> {
         let glyph = fe_root
             .glyphs
-            .get(&FeWorkIdentifier::Glyph(glyph_name.clone()));
+            .try_get(&FeWorkIdentifier::Glyph(glyph_name.clone()))
+            .ok_or_else(|| {
+                Error::InvalidWorkload(format!("Glyph({glyph_name}) is not available"))
+            })?;
         let be_id = AnyWorkId::Be(BeWorkIdentifier::GlyfFragment(glyph_name));
 
         // If the inputs to the BE glyph didn't change it won't be pending
         let Some(be_job) = self.jobs_pending.get_mut(&be_id) else {
-            return;
+            return Ok(());
         };
 
         // The glyph order work drops an unexported .notdef and generates a new
@@ -333,9 +346,9 @@ impl Workload {
             for counter in self.counters(&be_id) {
                 counter.fetch_sub(1, Ordering::AcqRel);
             }
-            self.complete_one(be_id.clone());
-            self.mark_also_completed(&be_id);
-            return;
+            self.complete_one(be_id.clone())?;
+            self.mark_also_completed(&be_id)?;
+            return Ok(());
         }
 
         let mut deps = AccessBuilder::<AnyWorkId>::new()
@@ -361,7 +374,8 @@ impl Workload {
             "Updating {be_id:?} deps from {:?} to {deps:?}",
             be_job.read_access
         );
-        be_job.read_access = deps
+        be_job.read_access = deps;
+        Ok(())
     }
 
     fn handle_success(
@@ -372,19 +386,25 @@ impl Workload {
     ) -> Result<(), Error> {
         log::debug!("{success:?} successful");
 
-        self.complete_one(success.clone());
-        self.mark_also_completed(&success);
+        self.complete_one(success.clone())?;
+        self.mark_also_completed(&success)?;
 
         // When glyph order finalizes, add BE work for any new glyphs
         if let AnyWorkId::Fe(FeWorkIdentifier::GlyphOrder) = success {
-            let preliminary_glyph_order = fe_root.preliminary_glyph_order.get();
-            let final_glyph_order = fe_root.glyph_order.get();
+            let preliminary_glyph_order = fe_root
+                .preliminary_glyph_order
+                .try_get()
+                .ok_or(Error::MissingContextItem("preliminary_glyph_order"))?;
+            let final_glyph_order = fe_root
+                .glyph_order
+                .try_get()
+                .ok_or(Error::MissingContextItem("glyph_order"))?;
             for glyph_name in final_glyph_order.difference(&preliminary_glyph_order) {
                 debug!("Generating a BE job for {glyph_name}");
                 self.add(create_glyf_work(glyph_name.clone()));
 
                 // Glyph order is done so all IR must be done. Copy dependencies from the IR for the same name.
-                self.update_be_glyph_work(fe_root, glyph_name.clone());
+                self.update_be_glyph_work(fe_root, glyph_name.clone())?;
             }
 
             // Now that we have a final glyph order we can resolve the Access::Unknown for glyf/loca
@@ -473,7 +493,7 @@ impl Workload {
         }
 
         if let AnyWorkId::Fe(FeWorkIdentifier::Glyph(glyph_name)) = success {
-            self.update_be_glyph_work(fe_root, glyph_name);
+            self.update_be_glyph_work(fe_root, glyph_name)?;
         }
 
         Ok(())
@@ -812,7 +832,9 @@ impl Workload {
                     true
                 }
             } {
-                panic!("Repeat signals for completion of {completed_id:#?}");
+                return Err(Error::InvalidWorkload(format!(
+                    "Repeat signals for completion of {completed_id:#?}"
+                )));
             }
 
             log::debug!(

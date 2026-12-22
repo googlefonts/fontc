@@ -1528,16 +1528,27 @@ impl Work<Context, WorkId, Error> for FeatureWork {
         let font_info = self.font_info.as_ref();
         let font = &font_info.font;
 
+        let include_dir = self
+            .font_file_path
+            .as_ref()
+            .map(|path| -> Result<PathBuf, Error> {
+                let canonical = path.canonicalize().map_err(|e| {
+                    BadSource::custom(path.to_path_buf(), format!("path cannot be canonicalized: {e}"))
+                })?;
+                let parent = canonical.parent().ok_or_else(|| {
+                    BadSource::custom(
+                        path.to_path_buf(),
+                        "the path must be in a directory".to_string(),
+                    )
+                })?;
+                Ok(parent.to_path_buf())
+            })
+            .transpose()?;
+
         context.features.set(to_ir_features(
             &font.features,
             self.font_file_path.as_deref().map(Path::to_path_buf),
-            self.font_file_path.as_ref().map(|path| {
-                path.canonicalize()
-                    .expect("path cannot be canonicalized")
-                    .parent()
-                    .expect("the path must be in a directory")
-                    .to_path_buf()
-            }),
+            include_dir,
         )?);
         Ok(())
     }

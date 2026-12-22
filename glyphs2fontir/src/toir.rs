@@ -192,9 +192,16 @@ fn to_ir_axis(
     default_idx: usize,
     axis: &glyphs_reader::Axis,
 ) -> Result<fontdrasil::types::Axis, Error> {
-    let min = axis_values.iter().min().unwrap();
-    let max = axis_values.iter().max().unwrap();
-    let default = axis_values[default_idx];
+    let (Some(min), Some(max), Some(&default)) = (
+        axis_values.iter().min(),
+        axis_values.iter().max(),
+        axis_values.get(default_idx),
+    ) else {
+        return Err(Error::InconsistentAxisDefinitions(format!(
+            "Axis '{}' has no master values",
+            axis.name
+        )));
+    };
 
     // Given in design coords based on a sample file
     let default = DesignCoord::new(default);
@@ -404,8 +411,20 @@ fn static_export(font: &Font, requested: Option<&str>) -> Result<Option<usize>, 
 ///
 /// An axis varies when the masters, virtual ones included, don't all sit at
 /// the same location along it.
-fn varying_axes(font: &Font) -> Vec<bool> {
-    font.axes
+fn varying_axes(font: &Font) -> Result<Vec<bool>, Error> {
+    if font.masters.is_empty() {
+        return bad_source("Font has no masters".to_string());
+    }
+    for master in &font.masters {
+        if font.axes.len() != master.axes_values.len() {
+            return Err(Error::InconsistentAxisDefinitions(format!(
+                "Axes {:?} doesn't match axis values {:?}",
+                font.axes, master.axes_values
+            )));
+        }
+    }
+    Ok(font
+        .axes
         .iter()
         .enumerate()
         .map(|(idx, axis)| {
@@ -417,7 +436,7 @@ fn varying_axes(font: &Font) -> Vec<bool> {
                     .filter_map(|vm| vm.get(&axis.name))
                     .any(|value| *value != first)
         })
-        .collect()
+        .collect())
 }
 
 /// Instantiate `font` at the location of its active static instance `full_name`.
@@ -463,7 +482,7 @@ fn instantiate_on_master(font: &mut Font, full_name: &str) -> Result<(), Error> 
             font.axes.len()
         ));
     }
-    let varies = varying_axes(font);
+    let varies = varying_axes(font)?;
     let matches: Vec<_> = font
         .masters
         .iter()
@@ -569,9 +588,12 @@ impl FontInfo {
     /// (see [`Font::retain_master`]), so the rest of the pipeline sees a
     /// single-master static source.
     pub(crate) fn new(mut font: Font, instance: Option<&str>) -> Result<Self, Error> {
+        if font.masters.is_empty() {
+            return bad_source("Font has no masters".to_string());
+        }
         // before ir_axes, which needs mappings for the locations the instance drops
         if let Some(name) = instance
-            && varying_axes(&font).contains(&true)
+            && varying_axes(&font)?.contains(&true)
         {
             instantiate_on_master(&mut font, name)?;
         }
@@ -1033,7 +1055,18 @@ fn split_colrv1_glyph(
         for old_layer in glyph.layers.iter() {
             let mut new_layer = old_layer.clone();
             new_layer.attributes.color = run.color();
-            new_layer.shapes = old_layer.shapes[run.start..run.end].to_vec();
+            let Some(slice) = old_layer.shapes.get(run.start..run.end) else {
+                return Err(Error::BadGlyph(BadGlyph::new(
+                    new_glyph_name,
+                    BadGlyphKind::FrontendSpecific(format!(
+                        "Layer '{}' has {} shapes, expected at least {}",
+                        old_layer.layer_id,
+                        old_layer.shapes.len(),
+                        run.end
+                    )),
+                )));
+            };
+            new_layer.shapes = slice.to_vec();
             trace!(
                 "{glyph_name} {} takes {} shapes for {run:?}",
                 old_layer.layer_id,
@@ -1215,8 +1248,26 @@ pub(crate) fn to_ir_paint(
     // the already-computed glyf bounding boxes and avoid redundant work.
     if let Some(gradient) = &attr.gradient {
         // See <https://github.com/googlefonts/glyphsLib/blob/99328059ec4799956ecef3d47ebcc13ae70dacff/Lib/glyphsLib/builder/color_layers.py#L72>
-        let start = Point::new(gradient.start[0].0, gradient.start[1].0);
-        let end = Point::new(gradient.end[0].0, gradient.end[1].0);
+        let [start_x, start_y] = gradient.start.as_slice() else {
+            return Err(Error::BadGlyph(BadGlyph::new(
+                glyph_name,
+                BadGlyphKind::FrontendSpecific(format!(
+                    "Gradient start requires 2 coordinates, found {}",
+                    gradient.start.len()
+                )),
+            )));
+        };
+        let [end_x, end_y] = gradient.end.as_slice() else {
+            return Err(Error::BadGlyph(BadGlyph::new(
+                glyph_name,
+                BadGlyphKind::FrontendSpecific(format!(
+                    "Gradient end requires 2 coordinates, found {}",
+                    gradient.end.len()
+                )),
+            )));
+        };
+        let start = Point::new(start_x.0, start_y.0);
+        let end = Point::new(end_x.0, end_y.0);
         return match gradient.style.as_str() {
             "circle" => {
                 // Glyphs radial gradient only has a single circle centered at 'start'

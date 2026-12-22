@@ -101,7 +101,9 @@ impl DeviceOrDeltas {
                 values: device.iter().collect(),
             }),
             DeviceOrVariationIndex::VariationIndex(idx) => ivs
-                .unwrap()
+                .ok_or(ReadError::MalformedData(
+                    "VariationIndex without ItemVariationStore",
+                ))?
                 .master_values(default_value as _, idx)
                 .map(Self::Deltas),
         }
@@ -164,52 +166,45 @@ fn tag_to_int(tag: Tag) -> u32 {
 pub(crate) fn get_lang_systems(
     script_list: &ScriptList,
     feature_list: &FeatureList,
-) -> Vec<Feature> {
+) -> Result<Vec<Feature>, ReadError> {
     let data = script_list.offset_data();
 
     let mut group_identical_features = HashMap::new();
-    for (feature, script, lang, lookups) in script_list
-        .script_records()
-        .iter()
-        // first iterate all (script, lang, feature indices)
-        .flat_map(|script| {
-            let script_tag = script.script_tag();
-            let script = script.script(data).unwrap();
-            let maybe_default = script
-                .default_lang_sys()
-                .transpose()
-                .unwrap()
-                .map(|dflt| (script_tag, Tag::new(b"dflt"), dflt.feature_indices()));
-            let lang_sys_iter = script.lang_sys_records().iter().map(move |lang_sys| {
-                let lang_tag = lang_sys.lang_sys_tag();
-                let lang = lang_sys.lang_sys(script.offset_data()).unwrap();
-                (script_tag, lang_tag, lang.feature_indices())
-            });
-            maybe_default.into_iter().chain(lang_sys_iter)
-        })
-        // then convert these into script/lang/feature/lookup indices
-        .flat_map(|(script, lang, indices)| {
-            indices.iter().map(move |idx| {
+    for script_rec in script_list.script_records() {
+        let script_tag = script_rec.script_tag();
+        let script = script_rec.script(data)?;
+
+        let mut lang_systems = Vec::new();
+        if let Some(dflt) = script.default_lang_sys().transpose()? {
+            lang_systems.push((Tag::new(b"dflt"), dflt.feature_indices()));
+        }
+        for lang_sys in script.lang_sys_records() {
+            let lang_tag = lang_sys.lang_sys_tag();
+            let lang = lang_sys.lang_sys(script.offset_data())?;
+            lang_systems.push((lang_tag, lang.feature_indices()));
+        }
+
+        for (lang, indices) in lang_systems {
+            for idx in indices {
                 let rec = feature_list
                     .feature_records()
                     .get(idx.get() as usize)
-                    .unwrap();
-                let feature = rec.feature(feature_list.offset_data()).unwrap();
-                let lookups = feature
+                    .ok_or(ReadError::OutOfBounds)?;
+                let feature = rec.feature(feature_list.offset_data())?;
+                let lookups: Vec<u16> = feature
                     .lookup_list_indices()
                     .iter()
                     .map(|x| x.get())
                     .collect();
-                (rec.feature_tag(), script, lang, lookups)
-            })
-        })
-    {
-        // first for each combo of feature + set of lookups, collect which
-        // language systems share it
-        group_identical_features
-            .entry((feature, lookups))
-            .or_insert(Vec::new())
-            .push(LanguageSystem { script, lang });
+                group_identical_features
+                    .entry((rec.feature_tag(), lookups))
+                    .or_insert_with(Vec::new)
+                    .push(LanguageSystem {
+                        script: script_tag,
+                        lang,
+                    });
+            }
+        }
     }
 
     // then combine these into the feature types we return
@@ -229,7 +224,7 @@ pub(crate) fn get_lang_systems(
     // then sort the big list of features
     result.sort_unstable_by_key(|sys| sys.sort_key());
 
-    result
+    Ok(result)
 }
 
 impl GlyphSet {

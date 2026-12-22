@@ -37,6 +37,10 @@ pub enum Error {
     InstanceUnsupported,
     #[error("Custom glyph data is only supported for .glyphs or .glyphspackage files")]
     GlyphDataRequiresGlyphsSource,
+    #[error("Missing required context item '{0}'")]
+    MissingContextItem(&'static str),
+    #[error("Invalid workload state: {0}")]
+    InvalidWorkload(String),
 }
 
 impl Error {

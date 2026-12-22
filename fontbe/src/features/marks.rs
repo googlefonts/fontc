@@ -308,7 +308,7 @@ impl<'a> MarkLookupBuilder<'a> {
     fn build(&self) -> Result<FeaRsMarks, Error> {
         let mark_base_groups = self.make_mark_to_base_groups();
         let mark_mark_groups = self.make_mark_to_mark_groups();
-        let mark_lig_groups = self.make_mark_to_liga_groups();
+        let mark_lig_groups = self.make_mark_to_liga_groups()?;
 
         let (abvm_glyphs, non_abvm_glyphs) = self.split_mark_and_abvm_blwm_glyphs()?;
 
@@ -539,7 +539,7 @@ impl<'a> MarkLookupBuilder<'a> {
         result
     }
 
-    fn make_mark_to_liga_groups(&self) -> BTreeMap<GroupName, MarkGroup<'_>> {
+    fn make_mark_to_liga_groups(&self) -> Result<BTreeMap<GroupName, MarkGroup<'_>>, Error> {
         let mut groups = BTreeMap::<_, MarkGroup>::new();
         let mut liga_anchor_groups = HashSet::new();
 
@@ -570,7 +570,14 @@ impl<'a> MarkLookupBuilder<'a> {
                 let component_anchors = component_groups
                     .entry(group_name.clone())
                     .or_insert_with(|| vec![None; max_index]);
-                component_anchors[*index - 1] = Some(*anchor);
+                let Some(slot) = index.checked_sub(1).and_then(|i| component_anchors.get_mut(i))
+                else {
+                    return Err(Error::OutOfBounds {
+                        what: "ligature anchor index".into(),
+                        value: index.to_string(),
+                    });
+                };
+                *slot = Some(*anchor);
             }
 
             for (group_name, anchors) in component_groups.drain() {
@@ -599,7 +606,7 @@ impl<'a> MarkLookupBuilder<'a> {
                 }
             }
         }
-        groups
+        Ok(groups)
     }
 
     //https://github.com/googlefonts/ufo2ft/blob/98e8916a86/Lib/ufo2ft/featureWriters/cursFeatureWriter.py#L40

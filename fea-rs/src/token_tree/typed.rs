@@ -598,6 +598,10 @@ impl GlyphClassLiteral {
 }
 
 impl Cid {
+    pub(crate) fn try_parse(&self) -> Result<u16, std::num::ParseIntError> {
+        self.inner.text.parse()
+    }
+
     pub(crate) fn parse(&self) -> u16 {
         self.inner.text.parse().expect("cid is already validated")
     }
@@ -1206,14 +1210,14 @@ impl ValueRecord {
 }
 
 impl Device {
-    fn null(&self) -> Option<&Token> {
+    pub(crate) fn null(&self) -> Option<&Token> {
         self.iter()
             .take(4)
             .find(|t| t.kind() == Kind::NullKw)
             .and_then(NodeOrToken::as_token)
     }
 
-    fn entries(&self) -> impl Iterator<Item = (Number, Number)> + '_ {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (Number, Number)> + '_ {
         let mut iter = self
             .iter()
             .filter(|i| i.kind() == Kind::Number || i.kind() == Kind::Comma);

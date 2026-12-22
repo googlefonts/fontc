@@ -247,8 +247,11 @@ pub fn master_locations<'a>(
     sources
         .into_iter()
         .map(|s| {
+            let name = s.name.clone().ok_or_else(|| {
+                Error::InvalidEntry("source", format!("source '{}' has no name", s.filename))
+            })?;
             Ok((
-                s.name.clone().unwrap(),
+                name,
                 to_design_location(&tags_by_name, &s.location)?.to_normalized(axes)?,
             ))
         })
@@ -266,9 +269,19 @@ pub fn to_ir_axis(axis: &designspace::Axis) -> Result<fontdrasil::types::Axis, E
     })?;
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#axis-element>
-    let min = UserCoord::new(axis.minimum.unwrap());
+    let min = UserCoord::new(axis.minimum.ok_or_else(|| {
+        Error::InconsistentAxisDefinitions(format!(
+            "axis '{}' ({}) is missing minimum",
+            axis.name, axis.tag
+        ))
+    })?);
     let default = UserCoord::new(axis.default);
-    let max = UserCoord::new(axis.maximum.unwrap());
+    let max = UserCoord::new(axis.maximum.ok_or_else(|| {
+        Error::InconsistentAxisDefinitions(format!(
+            "axis '{}' ({}) is missing maximum",
+            axis.name, axis.tag
+        ))
+    })?);
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#map-element>
     let converter = if let Some(mappings) = &axis.map {
@@ -337,8 +350,12 @@ pub(crate) fn to_ir_glyph(
             // https://github.com/googlefonts/fontc/issues/1397
             if emit_to_binary {
                 for anchor in norad_glyph.anchors.iter() {
+                    let Some(anchor_name) = anchor.name.as_ref() else {
+                        log::warn!("Glyph '{glyph_name}' has an unnamed anchor; ignoring");
+                        continue;
+                    };
                     anchors.add(
-                        anchor.name.as_ref().unwrap().as_str().into(),
+                        anchor_name.as_str().into(),
                         location.clone(),
                         (anchor.x, anchor.y).into(),
                     )?;

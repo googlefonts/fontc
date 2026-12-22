@@ -784,7 +784,12 @@ impl Work<Context, AnyWorkId, Error> for KerningFragmentWork {
         let kerning = context.all_kerning_pairs.get();
         let start = self.segment * KERNS_PER_BLOCK;
         let end = (start + KERNS_PER_BLOCK).min(kerning.adjustments.len());
-        assert!(start <= end, "bad range {start}..{end}");
+        if start > end {
+            return Err(Error::OutOfBounds {
+                what: "kern segment range".into(),
+                value: format!("{start}..{end}"),
+            });
+        }
 
         // now for each kerning entry, directly add a rule to a builder:
         let our_kerns = &kerning.adjustments[start..end];
@@ -802,9 +807,10 @@ impl Work<Context, AnyWorkId, Error> for KerningFragmentWork {
             if deltas.iter().any(|v| v.1 != 0) {
                 value = value.with_x_advance_device(deltas);
             }
-            // groups and glyphs have already been validated
-            let side1 = KernSide::from_ir_side(side1, &glyph_order, &kerning.groups).unwrap();
-            let side2 = KernSide::from_ir_side(side2, &glyph_order, &kerning.groups).unwrap();
+            let side1 = KernSide::from_ir_side(side1, &glyph_order, &kerning.groups)
+                .ok_or_else(|| Error::InvalidKernSide(side1.clone()))?;
+            let side2 = KernSide::from_ir_side(side2, &glyph_order, &kerning.groups)
+                .ok_or_else(|| Error::InvalidKernSide(side2.clone()))?;
             kerns.push(KernPair {
                 side1,
                 side2,

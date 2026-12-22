@@ -139,6 +139,16 @@ pub enum Error {
         record: NameRecord,
         problem: NameRecordProblem,
     },
+    #[error("Missing name record for '{0}'")]
+    MissingName(String),
+    #[error("Unknown axis '{0}'")]
+    UnknownAxis(Tag),
+    #[error("Only offset anchors are supported for composite components")]
+    UnsupportedComponentAnchor,
+    #[error("Unable to convert cubic curves to quadratic for '{0}'")]
+    CubicToQuadraticError(GlyphName),
+    #[error("Unknown glyph or group in kerning side '{0}'")]
+    InvalidKernSide(fontir::ir::KernSide),
 }
 
 /// Why a name record cannot be written

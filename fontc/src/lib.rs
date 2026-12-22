@@ -229,7 +229,11 @@ fn merge_compilation_flags(options: &Options, source: &dyn Source) -> Flags {
 /// The font is returned as bytes and `output_file` is ignored.
 pub fn generate_font(source: Box<dyn Source>, options: Options) -> Result<Vec<u8>, Error> {
     let (_fe_root, be_root) = generate_font_internal(source, &options)?;
-    Ok(be_root.font.get().to_vec())
+    let font = be_root
+        .font
+        .try_get()
+        .ok_or(Error::MissingContextItem("font"))?;
+    Ok(font.to_vec())
 }
 
 fn generate_font_internal(
@@ -296,7 +300,8 @@ pub fn write_font_file(options: &Options, be_context: &BeContext) -> Result<(), 
     } else if let Some(requested_filename) = be_context
         .ir
         .static_metadata
-        .get()
+        .try_get()
+        .ok_or(Error::MissingContextItem("static_metadata"))?
         .misc
         .requested_filename
         .as_ref()
@@ -313,7 +318,11 @@ pub fn write_font_file(options: &Options, be_context: &BeContext) -> Result<(), 
         // No font for you
         return Ok(());
     };
-    fs::write(&output_file, &*be_context.font.get()).map_err(|source| Error::FileIo {
+    let font = be_context
+        .font
+        .try_get()
+        .ok_or(Error::MissingContextItem("font"))?;
+    fs::write(&output_file, &*font).map_err(|source| Error::FileIo {
         path: output_file.clone(),
         source,
     })

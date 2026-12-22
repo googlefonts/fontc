@@ -692,7 +692,7 @@ impl MergeCtx<'_> {
     fn take_lookups_for_features(&mut self, features: &[Tag]) -> Vec<(LookupId, PositionLookup)> {
         self.lookup_ids_for_features(features)
             .into_iter()
-            .map(|id| (id, self.ext_pos_lookups.remove(&id).unwrap()))
+            .filter_map(|id| self.ext_pos_lookups.remove(&id).map(|lookup| (id, lookup)))
             .collect()
     }
 

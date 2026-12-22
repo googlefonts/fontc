@@ -45,7 +45,7 @@ impl Work<Context, AnyWorkId, Error> for StatWork {
             .extra_fea_tables
             .try_get()
             .and_then(|tables| tables.stat.clone());
-        let Some(stat) = generate_stat(&static_metadata, fea_stat) else {
+        let Some(stat) = generate_stat(&static_metadata, fea_stat)? else {
             return Ok(());
         };
 
@@ -54,23 +54,26 @@ impl Work<Context, AnyWorkId, Error> for StatWork {
     }
 }
 
-fn generate_stat(static_metadata: &StaticMetadata, fea_stat: Option<Stat>) -> Option<Stat> {
+fn generate_stat(
+    static_metadata: &StaticMetadata,
+    fea_stat: Option<Stat>,
+) -> Result<Option<Stat>, Error> {
     // A STAT from FEA takes precedence over source STAT data, like the other
     // FEA table blocks.
     match fea_stat {
         Some(stat) => {
             log::info!("Using STAT table from FEA");
-            Some(stat)
+            Ok(Some(stat))
         }
         None if static_metadata.misc.stat_axes.is_empty() => {
             trace!("Skip stat; the source has no STAT axes");
-            None
+            Ok(None)
         }
-        None => Some(make_stat(static_metadata)),
+        None => Ok(Some(make_stat(static_metadata)?)),
     }
 }
 
-fn make_stat(static_metadata: &StaticMetadata) -> Stat {
+fn make_stat(static_metadata: &StaticMetadata) -> Result<Stat, Error> {
     // Axis names only reuse a name record in the font-specific range (nameID >=
     // 256), the axis value names and the elided fallback name reuse any name
     // record, like fontTools:
@@ -133,24 +136,28 @@ fn make_stat(static_metadata: &StaticMetadata) -> Stat {
         .and_then(|name| any_names.get(name).copied())
         .unwrap_or(NameId::SUBFAMILY_NAME);
 
-    Stat {
-        design_axes: stat_axes
-            .iter()
-            .enumerate()
-            .map(|(idx, axis)| AxisRecord {
+    let design_axes = stat_axes
+        .iter()
+        .enumerate()
+        .map(|(idx, axis)| {
+            let axis_name_id = *reusable_names
+                .get(axis.name.as_str())
+                .ok_or_else(|| Error::MissingName(axis.name.clone()))?;
+            Ok(AxisRecord {
                 axis_tag: axis.tag,
-                axis_name_id: *reusable_names
-                    .get(axis.name.as_str())
-                    .expect("STAT axis names are registered by StaticMetadata::set_stat"),
+                axis_name_id,
                 axis_ordering: idx as u16,
             })
-            .collect::<Vec<_>>()
-            .into(),
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+
+    Ok(Stat {
+        design_axes: design_axes.into(),
         offset_to_axis_values: (!axis_values.is_empty())
             .then(|| axis_values.into_iter().map(Into::into).collect::<Vec<_>>())
             .into(),
         elided_fallback_name_id: Some(elided_fallback_name_id),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -228,7 +235,7 @@ mod tests {
 
     #[test]
     fn no_axis_values_leaves_a_null_offset() {
-        let stat = make_stat(&static_metadata(&[axis("wght", 400.0, 400.0, 700.0)], &[]));
+        let stat = make_stat(&static_metadata(&[axis("wght", 400.0, 400.0, 700.0)], &[])).unwrap();
         assert!(stat.offset_to_axis_values.is_none());
     }
 
@@ -240,7 +247,8 @@ mod tests {
                 axis("wdth", 50.0, 100.0, 200.0),
             ],
             &[(Tag::new(b"wdth"), vec![label("Wide", 200.0)])],
-        ));
+        ))
+        .unwrap();
         let values = stat.offset_to_axis_values.as_ref().unwrap();
         assert_eq!(1, values.len());
         let AxisValue::Format1(value) = values[0].as_ref() else {
@@ -258,7 +266,8 @@ mod tests {
         let stat = make_stat(&static_metadata(
             &[axis("wght", 400.0, 400.0, 700.0)],
             &[(Tag::new(b"wght"), vec![linked_and_range])],
-        ));
+        ))
+        .unwrap();
         let values = stat.offset_to_axis_values.as_ref().unwrap();
         let AxisValue::Format3(value) = values[0].as_ref() else {
             panic!("expected format 3, got {:?}", values[0]);
@@ -277,7 +286,8 @@ mod tests {
         let stat = make_stat(&static_metadata(
             &[axis("wght", 400.0, 400.0, 700.0)],
             &[(Tag::new(b"wght"), vec![only_min])],
-        ));
+        ))
+        .unwrap();
         let values = stat.offset_to_axis_values.as_ref().unwrap();
         let AxisValue::Format2(value) = values[0].as_ref() else {
             panic!("expected format 2, got {:?}", values[0]);
@@ -425,7 +435,7 @@ mod tests {
             vec![StatAxis::from_axis(&axis("wght", 400.0, 400.0, 400.0))],
             None,
         );
-        assert!(generate_stat(&static_metadata, None).is_some());
+        assert!(generate_stat(&static_metadata, None).unwrap().is_some());
     }
 
     #[test]
@@ -438,11 +448,15 @@ mod tests {
 
         let static_metadata = stat_beyond_fvar_metadata();
         assert_eq!(
-            generate_stat(&static_metadata, Some(fea_stat.clone())),
+            generate_stat(&static_metadata, Some(fea_stat.clone())).unwrap(),
             Some(fea_stat)
         );
         assert_eq!(
-            generate_stat(&static_metadata, None).unwrap().design_axes[0].axis_tag,
+            generate_stat(&static_metadata, None)
+                .unwrap()
+                .unwrap()
+                .design_axes[0]
+                .axis_tag,
             Tag::new(b"wght")
         );
     }
@@ -450,6 +464,6 @@ mod tests {
     #[test]
     fn no_stat_for_a_static_font() {
         let static_metadata = static_metadata(&[], &[]);
-        assert_eq!(generate_stat(&static_metadata, None), None);
+        assert_eq!(generate_stat(&static_metadata, None).unwrap(), None);
     }
 }

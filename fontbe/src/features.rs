@@ -445,6 +445,14 @@ impl FeatureCompilationWork {
         marks: &'a FeaRsMarks,
         plan: &FeatureGenerationPlan,
     ) -> Result<FeatureWriter<'a>, Error> {
+        for (feature, ids) in &kerns.features {
+            if let Some(&bad_idx) = ids.iter().find(|&&idx| idx >= kerns.lookups.len()) {
+                return Err(Error::OutOfBounds {
+                    what: format!("kern lookup index for feature {feature:?}"),
+                    value: format!("{bad_idx} (len {})", kerns.lookups.len()),
+                });
+            }
+        }
         let feature_variations = static_metadata
             .variations
             .as_ref()
@@ -489,9 +497,10 @@ fn master_compilations(
                 master.source.to_string(),
             ));
         }
-        let ast = asts
-            .get(&idx)
-            .unwrap_or_else(|| panic!("no first pass output for fea source {idx}"));
+        let ast = asts.get(&idx).ok_or_else(|| Error::OutOfBounds {
+            what: "fea first pass output index".into(),
+            value: idx.to_string(),
+        })?;
         for design_location in &master.locations {
             let location = design_location
                 .to_normalized(&static_metadata.all_source_axes)
@@ -575,7 +584,10 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
         let all_features = context.ir.features.get();
         let features = &all_features
             .get(self.idx)
-            .unwrap_or_else(|| panic!("no fea source {}", self.idx))
+            .ok_or_else(|| Error::OutOfBounds {
+                what: "fea source index".into(),
+                value: self.idx.to_string(),
+            })?
             .source;
         let glyph_order = context.ir.glyph_order.get();
         let static_metadata = context.ir.static_metadata.get();

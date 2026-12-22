@@ -129,12 +129,18 @@ impl Work<Context, AnyWorkId, Error> for CmapWork {
             })
             .collect::<Vec<_>>();
 
-        let mut cmap = Cmap::from_mappings(mappings.iter().map(|(codepoint, gid)| {
-            (
-                char::from_u32(*codepoint).expect("We have an invalid codepoint!"),
-                GlyphId::from(*gid),
-            )
-        }))?;
+        let char_mappings = mappings
+            .iter()
+            .map(|(codepoint, gid)| {
+                let ch = char::from_u32(*codepoint).ok_or_else(|| Error::OutOfBounds {
+                    what: "Unicode codepoint".into(),
+                    value: format!("U+{codepoint:X}"),
+                })?;
+                Ok((ch, GlyphId::from(*gid)))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+
+        let mut cmap = Cmap::from_mappings(char_mappings)?;
 
         if let Some(cmap14) = variation_sequences_subtable(
             &static_metadata.misc.unicode_variation_sequences,

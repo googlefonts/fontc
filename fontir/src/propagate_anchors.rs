@@ -20,7 +20,7 @@ use fontdrasil::{
 };
 
 use crate::{
-    error::{BadGlyph, Error},
+    error::{BadGlyph, BadGlyphKind, Error},
     ir::{AnchorBuilder, Component, GlyphAnchors},
     orchestration::{Context, WorkId},
 };
@@ -118,7 +118,7 @@ pub fn propagate_all_anchors(context: &Context) -> Result<(), Error> {
                 &mut base_glyph_counts,
                 &axis_order,
                 &mut variation_models,
-            );
+            )?;
 
             done_anchors.insert((glyph_name.clone(), location.clone()), anchors);
         }
@@ -178,7 +178,7 @@ fn interpolate_component_anchors(
     done_anchors: &HashMap<(GlyphName, NormalizedLocation), Vec<RawAnchor>>,
     axis_order: &[Tag],
     variation_models: &mut HashMap<BTreeSet<NormalizedLocation>, VariationModel>,
-) -> Option<Vec<RawAnchor>> {
+) -> Result<Option<Vec<RawAnchor>>, Error> {
     // Collect all (location, anchors) pairs for this component
     let per_location: Vec<_> = done_anchors
         .iter()
@@ -187,18 +187,16 @@ fn interpolate_component_anchors(
         .collect();
 
     if per_location.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     // Get canonical anchor names from the default source location.
-    let default_anchors = &per_location
-        .iter()
-        .find(|(loc, _)| loc.is_default())
-        .expect("component should have a default source")
-        .1;
+    let Some((_, default_anchors)) = per_location.iter().find(|(loc, _)| loc.is_default()) else {
+        return Err(BadGlyph::new(component_name.clone(), BadGlyphKind::NoDefaultLocation).into());
+    };
     let anchor_names: Vec<SmolStr> = default_anchors.iter().map(|a| a.name.clone()).collect();
     if anchor_names.is_empty() {
-        return Some(Vec::new());
+        return Ok(Some(Vec::new()));
     }
 
     // Build a per-anchor map: anchor_name -> {location -> position}
@@ -258,7 +256,7 @@ fn interpolate_component_anchors(
         }
     }
 
-    Some(result)
+    Ok(Some(result))
 }
 
 /// Return the anchors for a glyph at a specific location, including anchors from components.
@@ -291,17 +289,17 @@ fn anchors_traversing_components(
     axis_order: &[Tag],
     // cache of variation models keyed by location set
     variation_models: &mut HashMap<BTreeSet<NormalizedLocation>, VariationModel>,
-) -> Vec<RawAnchor> {
+) -> Result<Vec<RawAnchor>, Error> {
     if existing_anchors.is_empty() && components.is_empty() {
         base_glyph_counts.insert((glyph_name.clone(), location.clone()), 0);
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
     // If this is a mark and it has anchors, just return them
     // (as in, don't even look at the components)
     if !existing_anchors.is_empty() && is_mark {
         base_glyph_counts.insert((glyph_name.clone(), location.clone()), 0); // marks have 0 base glyphs
-        return origin_adjusted_anchors(existing_anchors).collect();
+        return Ok(origin_adjusted_anchors(existing_anchors).collect());
     }
 
     let mut has_underscore = existing_anchors
@@ -334,7 +332,7 @@ fn anchors_traversing_components(
                     done_anchors,
                     axis_order,
                     variation_models,
-                ) {
+                )? {
                     Some(a) => a,
                     None => {
                         log::warn!(
@@ -372,7 +370,7 @@ fn anchors_traversing_components(
                     .map(|(_, count)| count)
             })
             .copied()
-            .expect("base_glyph_counts should have a default-location entry for every component");
+            .ok_or_else(|| BadGlyph::new(component.base.clone(), BadGlyphKind::NoDefaultLocation))?;
 
         let comb_has_underscore = anchors
             .iter()
@@ -403,7 +401,7 @@ fn anchors_traversing_components(
                 && !(new_anchor_name.starts_with("exit") || new_anchor_name.starts_with("entry"))
             {
                 // dealing with marks like top_1 on a ligature
-                new_anchor_name = make_liga_anchor_name(new_anchor_name, number_of_base_glyphs);
+                new_anchor_name = make_liga_anchor_name(new_anchor_name, number_of_base_glyphs)?;
             }
 
             apply_transform_to_anchor(&mut anchor, component.affine());
@@ -411,7 +409,14 @@ fn anchors_traversing_components(
             all_anchors.insert(anchor.name.clone(), anchor);
             has_underscore |= new_has_underscore;
         }
-        number_of_base_glyphs += component_number_of_base_glyphs;
+        number_of_base_glyphs = number_of_base_glyphs
+            .checked_add(component_number_of_base_glyphs)
+            .ok_or_else(|| {
+                Error::InvalidEntry(
+                    "anchor",
+                    format!("base glyph count overflow in glyph '{glyph_name}'"),
+                )
+            })?;
     }
 
     // now we've handled all the anchors from components, so copy over anchors
@@ -445,7 +450,15 @@ fn anchors_traversing_components(
                     name
                 );
             }
-            let anchor_index = parsed_suffix.unwrap_or(0) + maybe_add_one;
+            let anchor_index = parsed_suffix
+                .unwrap_or(0)
+                .checked_add(maybe_add_one)
+                .ok_or_else(|| {
+                    Error::InvalidEntry(
+                        "anchor",
+                        format!("anchor index overflow for '{name}' in glyph '{glyph_name}'"),
+                    )
+                })?;
             component_count_from_anchors = component_count_from_anchors.max(anchor_index);
         }
     }
@@ -472,7 +485,7 @@ fn anchors_traversing_components(
         number_of_base_glyphs,
     );
 
-    all_anchors.into_values().collect()
+    Ok(all_anchors.into_values().collect())
 }
 
 /// Returns an iterator over anchors, accounting for a possible "*origin" anchor
@@ -524,23 +537,38 @@ fn apply_transform_to_anchor(anchor: &mut RawAnchor, transform: Affine) {
 }
 
 /// Rename anchor for ligatures: top -> top_1, top_2 -> top_3, etc
-fn make_liga_anchor_name(name: SmolStr, base_number: usize) -> SmolStr {
+fn make_liga_anchor_name(name: SmolStr, base_number: usize) -> Result<SmolStr, Error> {
     match name.split_once('_') {
         // if this anchor already has a number (like 'top_2') we want to consider that
-        Some((name, suffix)) => {
+        Some((prefix, suffix)) => {
             let parsed_suffix = suffix.parse::<usize>();
             if parsed_suffix.is_err() {
                 log::warn!(
                     "Malformed ligature anchor name suffix '{}' in anchor '{}', treating as 1",
                     suffix,
-                    name
+                    prefix
                 );
             }
-            let suffix = base_number + parsed_suffix.unwrap_or(1);
-            format_smolstr!("{name}_{suffix}")
+            let suffix = base_number
+                .checked_add(parsed_suffix.unwrap_or(1))
+                .ok_or_else(|| {
+                    Error::InvalidEntry(
+                        "anchor",
+                        format!("ligature anchor index overflow for '{name}'"),
+                    )
+                })?;
+            Ok(format_smolstr!("{prefix}_{suffix}"))
         }
         // otherwise we're turning 'top' into 'top_N'
-        None => format_smolstr!("{name}_{}", base_number + 1),
+        None => {
+            let suffix = base_number.checked_add(1).ok_or_else(|| {
+                Error::InvalidEntry(
+                    "anchor",
+                    format!("ligature anchor index overflow for '{name}'"),
+                )
+            })?;
+            Ok(format_smolstr!("{name}_{suffix}"))
+        }
     }
 }
 
@@ -2007,6 +2035,7 @@ mod tests {
             &axis_order,
             &mut variation_models,
         )
+        .unwrap()
         .expect("interpolation should succeed");
 
         // "top" has sources at {light, semibold, bold}, interpolated at medium (wght=0.5).

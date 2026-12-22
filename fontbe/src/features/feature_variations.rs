@@ -42,7 +42,7 @@ impl FeatureVariationsProvider {
                 for condition in conditions {
                     let axis = static_metadata
                         .axis(&condition.axis)
-                        .expect("checked already");
+                        .ok_or(Error::UnknownAxis(condition.axis))?;
                     let mut min = condition.min.map(|min| min.to_normalized(&axis.converter));
                     let mut max = condition.max.map(|max| max.to_normalized(&axis.converter));
                     // Conditions use design bounds; normalized bounds follow the user axis.
@@ -66,7 +66,7 @@ impl FeatureVariationsProvider {
         }
         let substitutions =
             fontir::feature_variations::overlay_feature_variations(conditional_subs);
-        let (lookups, lookup_map) = make_substitution_lookups(&substitutions, glyph_order);
+        let (lookups, lookup_map) = make_substitution_lookups(&substitutions, glyph_order)?;
 
         let conditions = substitutions
             .iter()
@@ -94,21 +94,28 @@ impl FeatureVariationsProvider {
 fn make_substitution_lookups<'a>(
     subs: &'a [(NBox, Vec<BTreeMap<GlyphName, GlyphName>>)],
     glyph_order: &GlyphOrder, // used to match fonttools sort order for generated lookups
-) -> (
-    Vec<PendingLookup<SingleSubBuilder>>,
-    HashMap<&'a BTreeMap<GlyphName, GlyphName>, usize>,
-) {
+) -> Result<
+    (
+        Vec<PendingLookup<SingleSubBuilder>>,
+        HashMap<&'a BTreeMap<GlyphName, GlyphName>, usize>,
+    ),
+    Error,
+> {
     fn make_single_sub_lookup(
         subs: &BTreeMap<GlyphName, GlyphName>,
         glyph_order: &GlyphOrder,
-    ) -> PendingLookup<SingleSubBuilder> {
+    ) -> Result<PendingLookup<SingleSubBuilder>, Error> {
         let mut builder = SingleSubBuilder::default();
         for (target, replacement) in subs.iter() {
-            let target = glyph_order.glyph_id(target).unwrap();
-            let replacement = glyph_order.glyph_id(replacement).unwrap();
+            let target = glyph_order
+                .glyph_id(target)
+                .ok_or_else(|| Error::MissingGlyphId(target.clone()))?;
+            let replacement = glyph_order
+                .glyph_id(replacement)
+                .ok_or_else(|| Error::MissingGlyphId(replacement.clone()))?;
             builder.insert(target, replacement);
         }
-        PendingLookup::new(vec![builder], Default::default(), None)
+        Ok(PendingLookup::new(vec![builder], Default::default(), None))
     }
 
     let mut lookups = Vec::new();
@@ -125,10 +132,10 @@ fn make_substitution_lookups<'a>(
         }
 
         lookup_map.insert(sub_rules, lookups.len());
-        let lookup = make_single_sub_lookup(sub_rules, glyph_order);
+        let lookup = make_single_sub_lookup(sub_rules, glyph_order)?;
         lookups.push(lookup)
     }
-    (lookups, lookup_map)
+    Ok((lookups, lookup_map))
 }
 
 impl FeatureProvider for FeatureVariationsProvider {

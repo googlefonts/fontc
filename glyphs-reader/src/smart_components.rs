@@ -39,6 +39,10 @@ pub enum BadSmartComponent {
     AxisUndefinedForDefaultLayer(SmolStr),
     #[error("No layers exist with associated id '{0}'")]
     NoLayer(String),
+    #[error("Too many smart component axes ({0}); at most 100 are supported")]
+    TooManyAxes(usize),
+    #[error("Invalid axis range for '{axis}': min ({min}) > max ({max})")]
+    InvalidAxisRange { axis: SmolStr, min: i64, max: i64 },
 }
 
 /// Keep a smart component as a plain reference to its glyph.
@@ -86,7 +90,7 @@ pub(crate) fn instantiate_for_layer(
         return Ok(regular_component(component));
     }
 
-    let (axis_order, name_to_tag_map) = axes_for_glyph(ref_glyph);
+    let (axis_order, name_to_tag_map) = axes_for_glyph(ref_glyph)?;
 
     // these are the layers of the glyph that have the same associated master
     // as the layer that we are instantiating for.
@@ -162,12 +166,10 @@ pub(crate) fn instantiate_for_layer(
                 .get(*name)
                 .copied()
                 .unwrap_or(default as f64);
-            (
-                *name_to_tag_map.get(*name).unwrap(),
-                normalize_value_with_extrapolation(value, (min, default, max)),
-            )
+            let normalized = normalize_value_with_extrapolation(name, value, (min, default, max))?;
+            Ok((*name_to_tag_map.get(*name).unwrap(), normalized))
         })
-        .collect();
+        .collect::<Result<_, BadSmartComponent>>()?;
 
     log::debug!(
         "instantiating component '{}' at {location:?}",
@@ -236,21 +238,16 @@ fn validate_relevant_layers(layers: &[&Layer]) -> Result<(), BadSmartComponent> 
 
 // component parts just have names, not tags, but VariationModel needs tags;
 // we give them tags like `ax01`, `ax02`.. etc
-fn axes_for_glyph(glyph: &Glyph) -> (Vec<Tag>, BTreeMap<SmolStr, Tag>) {
-    let name_to_tag_map: BTreeMap<_, _> = glyph
-        .smart_component_axes
-        .keys()
-        .enumerate()
-        .map(|(i, name)| {
-            (
-                name.clone(),
-                Tag::from_str(&format!("ax{i:02}")).expect("only 99 axes supported!"),
-            )
-        })
-        .collect();
+fn axes_for_glyph(glyph: &Glyph) -> Result<(Vec<Tag>, BTreeMap<SmolStr, Tag>), BadSmartComponent> {
+    let mut name_to_tag_map = BTreeMap::new();
+    for (i, name) in glyph.smart_component_axes.keys().enumerate() {
+        let tag = Tag::from_str(&format!("ax{i:02}"))
+            .map_err(|_| BadSmartComponent::TooManyAxes(glyph.smart_component_axes.len()))?;
+        name_to_tag_map.insert(name.clone(), tag);
+    }
     let axis_order = name_to_tag_map.values().copied().collect();
 
-    (axis_order, name_to_tag_map)
+    Ok((axis_order, name_to_tag_map))
 }
 
 fn shapes_with_new_points(layer: &Layer, points: &[Vec2]) -> Vec<Shape> {
@@ -345,22 +342,30 @@ fn interpolate_anchors(
 }
 
 //https://github.com/fonttools/fonttools/blob/03a3c8ed9e/Lib/fontTools/varLib/models.py#L47
-fn normalize_value_with_extrapolation(val: f64, tuple: (i64, i64, i64)) -> NormalizedCoord {
+fn normalize_value_with_extrapolation(
+    axis: &SmolStr,
+    val: f64,
+    tuple: (i64, i64, i64),
+) -> Result<NormalizedCoord, BadSmartComponent> {
     let (lower, default, upper) = tuple;
+    if lower > default || default > upper {
+        return Err(BadSmartComponent::InvalidAxisRange {
+            axis: axis.clone(),
+            min: lower,
+            max: upper,
+        });
+    }
     let (lower, default, upper) = (lower as f64, default as f64, upper as f64);
-    assert!(lower <= default);
-    assert!(default <= upper);
     if val == default || lower == upper {
-        return NormalizedCoord::default();
+        return Ok(NormalizedCoord::default());
     }
 
     let val = if (val < default && lower != default) || (val > default && upper == default) {
         (val - default) / (default - lower)
     } else {
-        assert!((val > default && upper != default) || (val < default && lower == default));
         (val - default) / (upper - default)
     };
-    NormalizedCoord::new(val)
+    Ok(NormalizedCoord::new(val))
 }
 
 impl Shape {

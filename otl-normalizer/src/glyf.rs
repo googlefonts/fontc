@@ -231,6 +231,15 @@ fn read_simple(glyph: &SimpleGlyph) -> Result<(Vec<Point>, Vec<usize>), ReadErro
         .iter()
         .map(|end| end.get() as usize)
         .collect();
+    let mut prev: Option<usize> = None;
+    for &end in &ends {
+        if let Some(p) = prev
+            && end <= p
+        {
+            return Err(ReadError::MalformedData("non-monotonic endPtsOfContours"));
+        }
+        prev = Some(end);
+    }
     let n = ends.last().map(|end| end + 1).unwrap_or(0);
     let mut flags = Vec::with_capacity(n);
     let mut data = glyph.glyph_data().iter();
@@ -289,6 +298,9 @@ fn read_components(glyph: &CompositeGlyph, names: &NameMap) -> Vec<Component> {
 
 // https://github.com/googlefonts/fontc/issues/1653 and /issues/1173
 fn normalize_contour(points: &[Point]) -> Vec<Point> {
+    if points.is_empty() {
+        return Vec::new();
+    }
     if let [point] = points {
         return vec![Point {
             kind: PointKind::Stranded,

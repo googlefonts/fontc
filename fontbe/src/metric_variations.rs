@@ -15,7 +15,7 @@ use write_fonts::{
     FontWrite, OtRound, dump_table, tables::variations::VariationRegion, validate::Validate,
 };
 
-use crate::error::Error;
+use crate::error::{Error, GlyphProblem};
 
 /// Compute the final size of a table, after it has been serialized to bytes
 pub fn table_size<T>(table: &T) -> Result<usize, Error>
@@ -117,7 +117,9 @@ impl AdvanceDeltas {
         let name = glyph.name.clone();
         let i = self.deltas.len();
         if advances.len() == 1 {
-            assert!(advances.keys().next().unwrap().is_default());
+            if !advances.keys().next().unwrap().is_default() {
+                return Err(Error::GlyphError(name, GlyphProblem::MissingDefault));
+            }
             // this glyph has no variations (it's only defined at the default location),
             // therefore the deltas returned from VariationModel will be an empty Vec.
             // However, when this is the first .notdef glyph we would like to treat it

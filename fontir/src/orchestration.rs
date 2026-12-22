@@ -80,6 +80,7 @@ where
     /// Intended for use in [Work] to access items present in
     /// [Work::read_access]. If these are missing something is horribly
     /// wrong and we should kerplode.
+    #[deprecated(note = "use `ContextItem::try_get` instead")]
     pub fn get(&self) -> Arc<T> {
         self.try_get()
             .unwrap_or_else(|| panic!("{:?} is not available", self.id))
@@ -173,6 +174,7 @@ where
     /// Intended for use in [Work] to access items present in
     /// [Work::read_access]. If these are missing something is horribly
     /// wrong and we should kerplode.
+    #[deprecated(note = "use `ContextMap::try_get` instead")]
     pub fn get(&self, id: &I) -> Arc<T> {
         self.try_get(id)
             .unwrap_or_else(|| panic!("{id:?} is not available"))
@@ -371,8 +373,10 @@ impl Context {
         self.copy(AccessControlList::read_only())
     }
 
+    #[deprecated(note = "use `Context::try_get_glyph` instead")]
     pub fn get_glyph(&self, name: impl Into<GlyphName>) -> Arc<ir::Glyph> {
         let id = WorkId::Glyph(name.into());
+        #[allow(deprecated)]
         self.glyphs.get(&id)
     }
 
@@ -383,6 +387,7 @@ impl Context {
 
     pub fn get_anchor(&self, name: impl Into<GlyphName>) -> Arc<ir::GlyphAnchors> {
         let id = WorkId::Anchor(name.into());
+        #[allow(deprecated)]
         self.anchors.get(&id)
     }
 }

@@ -56,7 +56,13 @@ impl Work<Context, AnyWorkId, Error> for CpalWork {
             });
         }
 
-        let entries_per_palette = colors.palettes[0].len();
+        let Some(first_palette) = colors.palettes.first() else {
+            return Err(Error::OutOfBounds {
+                what: "CPAL palettes".to_string(),
+                value: "0".to_string(),
+            });
+        };
+        let entries_per_palette = first_palette.len();
         debug!(
             "CPAL has {} color records in {} palette(s) of {}",
             color_records.len(),

@@ -28,24 +28,25 @@ pub fn create_fvar_work() -> Box<BeWork> {
     Box::new(FvarWork {})
 }
 
-fn generate_fvar(static_metadata: &StaticMetadata) -> Option<Fvar> {
+fn generate_fvar(static_metadata: &StaticMetadata) -> Result<Option<Fvar>, Error> {
     // Guard clause: don't produce fvar for a static font
     if static_metadata.axes.is_empty() {
         trace!("Skip fvar; this is not a variable font");
-        return None;
+        return Ok(None);
     }
 
     // Reuse an existing name record if possible (and allowed by the spec)
     let reverse_names = static_metadata.reverse_names();
     let min_font_specific_name_id = NameId::new(256);
-    let reusable_name_id = |name: &str, allow_reserved: bool| {
+    let reusable_name_id = |name: &str, allow_reserved: bool| -> Result<NameId, Error> {
         reverse_names
             .get(name)
-            .unwrap()
-            .iter()
-            .find(|&&name_id| allow_reserved || name_id >= min_font_specific_name_id)
-            .cloned()
-            .unwrap()
+            .and_then(|ids| {
+                ids.iter()
+                    .find(|&&name_id| allow_reserved || name_id >= min_font_specific_name_id)
+                    .cloned()
+            })
+            .ok_or_else(|| Error::MissingName(name.to_string()))
     };
 
     // If a single postscript name is present, we must provide one or explicitly
@@ -63,72 +64,75 @@ fn generate_fvar(static_metadata: &StaticMetadata) -> Option<Fvar> {
         .map(|a| (a.tag, a.default))
         .collect();
 
-    let axes_and_instances = AxisInstanceArrays::new(
-        static_metadata
-            .axes
-            .iter()
-            .map(|ir_axis| {
-                let mut var = VariationAxisRecord {
-                    axis_tag: ir_axis.tag,
-                    min_value: ir_axis.min.into(),
-                    default_value: ir_axis.default.into(),
-                    max_value: ir_axis.max.into(),
-                    // fonttools sets minNameID=256 here, which disables
-                    // reusing spec-reserved nameIDs for axes names:
-                    // https://github.com/fonttools/fonttools/blob/0bc8c028/Lib/fontTools/varLib/__init__.py#L106-L108
-                    axis_name_id: reusable_name_id(ir_axis.ui_label_name(), false),
-                    ..Default::default()
-                };
-                if ir_axis.hidden {
-                    var.flags |= HIDDEN_AXIS;
-                }
-                var
+    let axes = static_metadata
+        .axes
+        .iter()
+        .map(|ir_axis| {
+            let mut var = VariationAxisRecord {
+                axis_tag: ir_axis.tag,
+                min_value: ir_axis.min.into(),
+                default_value: ir_axis.default.into(),
+                max_value: ir_axis.max.into(),
+                // fonttools sets minNameID=256 here, which disables
+                // reusing spec-reserved nameIDs for axes names:
+                // https://github.com/fonttools/fonttools/blob/0bc8c028/Lib/fontTools/varLib/__init__.py#L106-L108
+                axis_name_id: reusable_name_id(ir_axis.ui_label_name(), false)?,
+                ..Default::default()
+            };
+            if ir_axis.hidden {
+                var.flags |= HIDDEN_AXIS;
+            }
+            Ok(var)
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
+
+    let instances = static_metadata
+        .named_instances
+        .iter()
+        .map(|ni| {
+            // "The values 2 or 17 should only be used if the named instance corresponds
+            // to the font’s default instance."
+            // https://learn.microsoft.com/en-us/typography/opentype/spec/fvar#instancerecord
+            // https://github.com/fonttools/fonttools/blob/0bc8c028f/Lib/fontTools/varLib/__init__.py#L139-L150
+            let subfamily_name_id =
+                reusable_name_id(ni.name.as_str(), ni.location == default_instance_location)?;
+
+            // fonttools implicitly sets minNameID=256 when adding instance postscript names
+            // (even though the default named instance could in theory reuse nameID 6... but the
+            // field is optional and unlikely to be explicitly set as == default PostScript name)
+            // https://github.com/fonttools/fonttools/blob/0bc8c028f/Lib/fontTools/varLib/__init__.py#L154
+            let post_script_name_id = if has_postscript_names {
+                Some(match ni.postscript_name.as_deref() {
+                    Some(text) => reusable_name_id(text, false)?,
+                    None => NO_POSTSCRIPT_NAME,
+                })
+            } else {
+                None
+            };
+
+            Ok(InstanceRecord {
+                subfamily_name_id,
+                post_script_name_id,
+                coordinates: static_metadata
+                    .axes
+                    .iter()
+                    .map(|axis| {
+                        let loc = ni
+                            .location
+                            .get(axis.tag)
+                            .unwrap_or(axis.default)
+                            .into_inner();
+                        Fixed::from_f64(loc.into_inner())
+                    })
+                    .collect(),
+                ..Default::default()
             })
-            .collect(),
-        static_metadata
-            .named_instances
-            .iter()
-            .map(|ni| {
-                // "The values 2 or 17 should only be used if the named instance corresponds
-                // to the font’s default instance."
-                // https://learn.microsoft.com/en-us/typography/opentype/spec/fvar#instancerecord
-                // https://github.com/fonttools/fonttools/blob/0bc8c028f/Lib/fontTools/varLib/__init__.py#L139-L150
-                let subfamily_name_id =
-                    reusable_name_id(ni.name.as_str(), ni.location == default_instance_location);
+        })
+        .collect::<Result<Vec<_>, Error>>()?;
 
-                // fonttools implicitly sets minNameID=256 when adding instance postscript names
-                // (even though the default named instance could in theory reuse nameID 6... but the
-                // field is optional and unlikely to be explicitly set as == default PostScript name)
-                // https://github.com/fonttools/fonttools/blob/0bc8c028f/Lib/fontTools/varLib/__init__.py#L154
-                let post_script_name_id = has_postscript_names.then(|| {
-                    ni.postscript_name
-                        .as_deref()
-                        .map(|text| reusable_name_id(text, false))
-                        .unwrap_or(NO_POSTSCRIPT_NAME)
-                });
+    let axes_and_instances = AxisInstanceArrays::new(axes, instances);
 
-                InstanceRecord {
-                    subfamily_name_id,
-                    post_script_name_id,
-                    coordinates: static_metadata
-                        .axes
-                        .iter()
-                        .map(|axis| {
-                            let loc = ni
-                                .location
-                                .get(axis.tag)
-                                .unwrap_or(axis.default)
-                                .into_inner();
-                            Fixed::from_f64(loc.into_inner())
-                        })
-                        .collect(),
-                    ..Default::default()
-                }
-            })
-            .collect(),
-    );
-
-    Some(Fvar::new(axes_and_instances))
+    Ok(Some(Fvar::new(axes_and_instances)))
 }
 
 impl Work<Context, AnyWorkId, Error> for FvarWork {
@@ -143,7 +147,7 @@ impl Work<Context, AnyWorkId, Error> for FvarWork {
     /// Generate [fvar](https://learn.microsoft.com/en-us/typography/opentype/spec/fvar)
     #[tracing::instrument(name = "fontbe::FvarWork::exec", skip_all)]
     fn exec(&self, context: &Context) -> Result<(), Error> {
-        if let Some(fvar) = generate_fvar(&context.ir.static_metadata.get()) {
+        if let Some(fvar) = generate_fvar(&context.ir.static_metadata.get())? {
             context.fvar.set(fvar);
         }
         Ok(())
@@ -177,14 +181,14 @@ mod tests {
     #[test]
     fn no_fvar_for_no_axes() {
         let static_metadata = create_static_metadata(&[]);
-        let fvar = generate_fvar(&static_metadata);
+        let fvar = generate_fvar(&static_metadata).unwrap();
         assert!(fvar.is_none());
     }
 
     #[test]
     fn no_fvar_for_point_axes() {
         let static_metadata = create_static_metadata(&[axis("wght", 400.0, 400.0, 400.0)]);
-        let fvar = generate_fvar(&static_metadata);
+        let fvar = generate_fvar(&static_metadata).unwrap();
         assert!(fvar.is_none());
     }
 
@@ -194,7 +198,7 @@ mod tests {
             axis("wght", 400.0, 400.0, 700.0),
             axis("wdth", 400.0, 400.0, 400.0),
         ]);
-        let fvar = generate_fvar(&static_metadata).unwrap();
+        let fvar = generate_fvar(&static_metadata).unwrap().unwrap();
         assert_eq!(
             vec![(400.0, 400.0, 700.0),],
             fvar.axis_instance_arrays

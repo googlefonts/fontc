@@ -937,11 +937,21 @@ impl FromPlist for Affine {
             Token::String(val) => val,
             _ => return Err(Error::ExpectedString),
         };
-        let raw = &raw[1..raw.len() - 1];
-        let coords: Vec<f64> = raw.split(", ").map(|c| c.parse().unwrap()).collect();
-        Ok(Affine::new([
-            coords[0], coords[1], coords[2], coords[3], coords[4], coords[5],
-        ]))
+        let raw = raw
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or_else(|| Error::Parse(format!("invalid affine transform '{raw}'")))?;
+        let coords: Vec<f64> = raw
+            .split(", ")
+            .map(parse_float)
+            .collect::<Result<_, _>>()?;
+        let [c0, c1, c2, c3, c4, c5] = coords.as_slice().try_into().map_err(|_| {
+            Error::UnexpectedNumberOfValues {
+                value_type: "affine transform coordinates",
+                actual: coords.len(),
+            }
+        })?;
+        Ok(Affine::new([c0, c1, c2, c3, c4, c5]))
     }
 }
 

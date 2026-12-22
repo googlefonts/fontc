@@ -22,9 +22,10 @@ pub(super) struct PairPosRule {
 }
 
 impl PairPosRule {
-    pub fn merge(&mut self, other: &Self) {
-        self.record1.add_in_place(&other.record1);
-        self.record2.add_in_place(&other.record2);
+    pub fn merge(&mut self, other: &Self) -> Result<(), ReadError> {
+        self.record1.add_in_place(&other.record1)?;
+        self.record2.add_in_place(&other.record2)?;
+        Ok(())
     }
 }
 
@@ -63,10 +64,10 @@ pub(super) fn get_pairpos_rules(
     for sub in subtables.iter() {
         match sub {
             PairPos::Format1(sub) => {
-                append_pairpos_f1_rules(sub, delta_computer, &mut seen, &mut result);
+                append_pairpos_f1_rules(sub, delta_computer, &mut seen, &mut result)?;
             }
             PairPos::Format2(sub) => {
-                append_pairpos_f2_rules(sub, delta_computer, &mut seen, &mut result);
+                append_pairpos_f2_rules(sub, delta_computer, &mut seen, &mut result)?;
             }
             PairPos::Format3(_) | PairPos::Format4(_) => (),
         }
@@ -80,20 +81,20 @@ fn append_pairpos_f1_rules(
     delta_computer: Option<&DeltaComputer>,
     seen: &mut HashSet<(GlyphId, GlyphId)>,
     result: &mut Vec<PairPosRule>,
-) {
-    let coverage = subtable.coverage().unwrap();
+) -> Result<(), ReadError> {
+    let coverage = subtable.coverage()?;
     let pairsets = subtable.pair_sets();
     for (gid1, pairset) in coverage.iter().zip(pairsets.iter()) {
-        let pairset = pairset.unwrap();
+        let pairset = pairset?;
         for pairrec in pairset.pair_value_records().iter() {
-            let pairrec = pairrec.unwrap();
+            let pairrec = pairrec?;
             let gid2 = GlyphId::from(pairrec.second_glyph());
             // if a previous subtable had a kern for this pair, skip it here
             if !seen.insert((gid1, gid2)) {
                 continue;
             }
-            let record1 = ResolvedValueRecord::new(pairrec.value_record1, delta_computer).unwrap();
-            let record2 = ResolvedValueRecord::new(pairrec.value_record2, delta_computer).unwrap();
+            let record1 = ResolvedValueRecord::new(pairrec.value_record1, delta_computer)?;
+            let record2 = ResolvedValueRecord::new(pairrec.value_record2, delta_computer)?;
             result.push(PairPosRule {
                 first: gid1,
                 second: gid2.into(),
@@ -102,6 +103,7 @@ fn append_pairpos_f1_rules(
             })
         }
     }
+    Ok(())
 }
 
 fn is_noop(value_record: &ValueRecord) -> bool {
@@ -120,10 +122,10 @@ fn append_pairpos_f2_rules(
     delta_computer: Option<&DeltaComputer>,
     seen: &mut HashSet<(GlyphId, GlyphId)>,
     result: &mut Vec<PairPosRule>,
-) {
-    let coverage = subtable.coverage().unwrap();
-    let class1 = subtable.class_def1().unwrap();
-    let class2 = subtable.class_def2().unwrap();
+) -> Result<(), ReadError> {
+    let coverage = subtable.coverage()?;
+    let class1 = subtable.class_def1()?;
+    let class2 = subtable.class_def2()?;
     let mut reverse_class2 = HashMap::new();
     for (gid, class) in class2.iter() {
         reverse_class2.entry(class).or_insert(Vec::new()).push(gid);
@@ -132,9 +134,9 @@ fn append_pairpos_f2_rules(
     let class1records = subtable.class1_records();
     for gid1 in coverage.iter() {
         let g1class = class1.get(gid1);
-        let class1rec = class1records.get(g1class as _).unwrap();
+        let class1rec = class1records.get(g1class as _)?;
         for (c2, class2rec) in class1rec.class2_records().iter().enumerate() {
-            let class2rec = class2rec.unwrap();
+            let class2rec = class2rec?;
             let record1 = class2rec.value_record1();
             let record2 = class2rec.value_record2();
             if is_noop(record1) && is_noop(record2) {
@@ -149,8 +151,8 @@ fn append_pairpos_f2_rules(
                 if !seen.insert((gid1, gid2)) {
                     continue;
                 }
-                let record1 = ResolvedValueRecord::new(*record1, delta_computer).unwrap();
-                let record2 = ResolvedValueRecord::new(*record2, delta_computer).unwrap();
+                let record1 = ResolvedValueRecord::new(*record1, delta_computer)?;
+                let record2 = ResolvedValueRecord::new(*record2, delta_computer)?;
 
                 result.push(PairPosRule {
                     first: gid1,
@@ -161,6 +163,7 @@ fn append_pairpos_f2_rules(
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

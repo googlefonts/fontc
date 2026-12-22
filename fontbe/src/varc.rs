@@ -23,7 +23,7 @@ use write_fonts::{
 };
 
 use crate::{
-    error::Error,
+    error::{Error, GlyphProblem},
     orchestration::{AnyWorkId, BeWork, Context, WorkId},
 };
 
@@ -390,13 +390,16 @@ impl Work<Context, AnyWorkId, Error> for VarcWork {
                 continue;
             }
             let default_instance = glyph.default_instance();
-            debug_assert!(
-                glyph
-                    .sources()
-                    .values()
-                    .all(|inst| inst.components.len() == default_instance.components.len()),
-                "'{name}' has inconsistent components, fontir validates this"
-            );
+            if !glyph
+                .sources()
+                .values()
+                .all(|inst| inst.components.len() == default_instance.components.len())
+            {
+                return Err(Error::GlyphError(
+                    name.clone(),
+                    GlyphProblem::InconsistentComponents,
+                ));
+            }
 
             let model =
                 VariationModel::new(glyph.sources().keys().cloned().collect(), axes.axis_order());

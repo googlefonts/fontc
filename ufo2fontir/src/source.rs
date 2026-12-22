@@ -238,7 +238,9 @@ fn load_designspace(
             let filename = designspace_or_ufo
                 .file_name()
                 .and_then(OsStr::to_str)
-                .unwrap(); // if we could load the font, this must be fine
+                .ok_or_else(|| {
+                    BadSourceKind::Custom("UFO filename is not valid UTF-8".to_string())
+                })?;
             DesignSpaceDocument {
                 format: 4.1,
                 sources: vec![norad::designspace::Source {
@@ -1141,7 +1143,7 @@ fn font_infos<'a>(
     Ok(results)
 }
 
-fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
+fn names(font_info: &norad::FontInfo) -> Result<HashMap<NameKey, String>, Error> {
     let mut builder = NameBuilder::default();
 
     builder.set_version(
@@ -1215,12 +1217,20 @@ fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
     // Name records keep their own platform, encoding and language ids.
     if let Some(name_records) = font_info.open_type_name_records.as_ref() {
         for nr in name_records.iter() {
-            let name_id: u16 = nr.name_id.try_into().unwrap();
+            let to_u16 = |field: &str, value: u32| -> Result<u16, Error> {
+                u16::try_from(value).map_err(|_| {
+                    Error::InvalidEntry(
+                        "openTypeNameRecords",
+                        format!("{field} {value} out of u16 range"),
+                    )
+                })
+            };
+            let name_id = to_u16("nameID", nr.name_id)?;
             let key = NameKey {
                 name_id: name_id.into(),
-                platform_id: nr.platform_id.try_into().unwrap(),
-                encoding_id: nr.encoding_id.try_into().unwrap(),
-                lang_id: nr.language_id.try_into().unwrap(),
+                platform_id: to_u16("platformID", nr.platform_id)?,
+                encoding_id: to_u16("encodingID", nr.encoding_id)?,
+                lang_id: to_u16("languageID", nr.language_id)?,
             };
             // plist doesn't normalize line endings, see NameBuilder::add
             builder.add_record(key, NameBuilder::normalize_line_endings(nr.string.clone()));
@@ -1232,7 +1242,7 @@ fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
         .open_type_os2_vendor_id
         .as_deref()
         .unwrap_or(DEFAULT_VENDOR_ID);
-    builder.build(vendor)
+    Ok(builder.build(vendor))
 }
 
 /// <https://unifiedfontobject.org/versions/ufo3/fontinfo.plist/#opentype-head-table-fields>
@@ -1279,7 +1289,7 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             .ok_or_else(|| BadSource::new(&default_ufo.path, BadSourceKind::ExpectedFile))?;
 
         let units_per_em = units_per_em(font_infos.values())?;
-        let names = names(font_info_at_default);
+        let names = names(font_info_at_default)?;
         let axes = to_ir_axes(&self.designspace.axes)?;
 
         let tags_by_name = axes.iter().map(|a| (a.name.as_str(), a.tag)).collect();
@@ -1363,7 +1373,13 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             .as_ref()
             .map(|flags| {
                 flags.iter().fold(SelectionFlags::empty(), |acc, e| {
-                    acc | SelectionFlags::from_bits_truncate(1 << e)
+                    match 1_u16.checked_shl(u32::from(*e)) {
+                        Some(bit) => acc | SelectionFlags::from_bits_truncate(bit),
+                        None => {
+                            warn!("ignoring out of range openTypeOS2Selection bit {e}");
+                            acc
+                        }
+                    }
                 })
             })
             .unwrap_or_default();
@@ -1434,7 +1450,17 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             font_info_at_default
                 .open_type_os2_type
                 .as_ref()
-                .map(|flags| flags.iter().fold(0_u16, |acc, e| acc | (1 << *e)))
+                .map(|flags| {
+                    flags.iter().fold(0_u16, |acc, e| {
+                        match 1_u16.checked_shl(u32::from(*e)) {
+                            Some(bit) => acc | bit,
+                            None => {
+                                warn!("ignoring out of range openTypeOS2Type bit {e}");
+                                acc
+                            }
+                        }
+                    })
+                })
                 .unwrap_or(1_u16 << 2),
         );
 
@@ -1478,9 +1504,15 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             .open_type_head_flags
             .as_ref()
             .map(|bit_indices| {
-                head::Flags::from_bits_truncate(
-                    bit_indices.iter().map(|i| 1 << i).fold(0, |acc, e| acc | e),
-                )
+                head::Flags::from_bits_truncate(bit_indices.iter().fold(0_u16, |acc, i| {
+                    match 1_u16.checked_shl(u32::from(*i)) {
+                        Some(bit) => acc | bit,
+                        None => {
+                            warn!("ignoring out of range openTypeHeadFlags bit {i}");
+                            acc
+                        }
+                    }
+                }))
             })
             .unwrap_or(static_metadata.misc.head_flags);
 
@@ -2167,9 +2199,15 @@ impl Work<Context, WorkId, Error> for KerningInstanceWork {
             .iter()
             .find(|s| {
                 !is_glyph_only(s)
-                    && *master_locations.get(s.name.as_ref().unwrap()).unwrap() == self.location
+                    && s.name.as_ref().and_then(|n| master_locations.get(n))
+                        == Some(&self.location)
             })
-            .unwrap();
+            .ok_or_else(|| {
+                Error::InvalidEntry(
+                    "kerning location",
+                    format!("no source found at location {:?}", self.location),
+                )
+            })?;
 
         // Load groups alongside kerning: norad's UFO2 @MMK_L_/@MMK_R_ ->
         // public.kern1./kern2. upconversion only fires when both are present,
@@ -2903,7 +2941,7 @@ mod tests {
         .get(&String::from("Float-Regular.ufo"))
         .cloned()
         .unwrap();
-        let mut names: Vec<_> = names(&font_info).into_iter().collect();
+        let mut names: Vec<_> = names(&font_info).unwrap().into_iter().collect();
         names.sort_by_key(|(id, v)| (id.name_id, v.clone()));
 
         assert_eq!(
@@ -2948,7 +2986,7 @@ mod tests {
         .get(&String::from("FontInfo-Regular.ufo"))
         .cloned()
         .unwrap();
-        let mut names: Vec<_> = names(&font_info).into_iter().collect();
+        let mut names: Vec<_> = names(&font_info).unwrap().into_iter().collect();
         names.sort();
 
         // The English names come from the fontinfo fields and their fallbacks,

@@ -557,7 +557,7 @@ impl ClipBounds<'_> {
                                 format!("component glyph id {gid} is not in the glyph order"),
                             )
                         })?;
-                    self.outline(component_name, affine * affine_for(component), bounds)?;
+                    self.outline(component_name, affine * affine_for(component)?, bounds)?;
                 }
             }
         }

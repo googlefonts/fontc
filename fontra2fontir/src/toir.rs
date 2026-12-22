@@ -60,7 +60,7 @@ fn glyph_axes(font_data: &Font) -> Result<BTreeMap<GlyphName, Axes>, Error> {
                     glyph_axis.name
                 )));
             }
-            let tag = local_axis_tag(axes.len());
+            let tag = local_axis_tag(axes.len())?;
             let (min, default, max) = axis_tuple(glyph_axis);
             axes.push(Axis {
                 tag,
@@ -81,13 +81,14 @@ fn glyph_axes(font_data: &Font) -> Result<BTreeMap<GlyphName, Axes>, Error> {
 }
 
 /// The synthetic tag of the nth glyph-local axis.
-fn local_axis_tag(index: usize) -> Tag {
+fn local_axis_tag(index: usize) -> Result<Tag, Error> {
     let tag = format!("V{index:03}");
-    Tag::new(
-        tag.as_bytes()
-            .try_into()
-            .expect("index fits in three digits"),
-    )
+    let bytes: [u8; 4] = tag.as_bytes().try_into().map_err(|_| {
+        Error::InconsistentAxisDefinitions(format!(
+            "too many glyph-local axes (index {index} exceeds maximum of 999)"
+        ))
+    })?;
+    Ok(Tag::new(&bytes))
 }
 
 /// Normalize a design value against a font axis, clamped into the axis range
@@ -788,14 +789,19 @@ pub(crate) fn to_ir_glyph(
                     // A glyph axis defines the range for its values, whether
                     // they map to its own local tag or to a font axis's tag.
                     (Some(value), Some(glyph_axis)) => {
-                        normalize_glyph_axis_value(value, glyph_axis)
+                        normalize_glyph_axis_value(value, glyph_axis).map_err(|msg| {
+                            BadGlyph::new(
+                                fontra_glyph.name.clone(),
+                                BadGlyphKind::FrontendSpecific(msg),
+                            )
+                        })?
                     }
                     (Some(value), None) => normalize_axis_value(value, axis),
                     (None, _) => axis.default.to_normalized(&axis.converter),
                 };
-                (axis.tag, coord)
+                Ok((axis.tag, coord))
             })
-            .collect();
+            .collect::<Result<_, BadGlyph>>()?;
 
         // Keep the first of multiple sources at the same location.
         if instances.contains_key(&global_location) {
@@ -830,7 +836,13 @@ pub(crate) fn to_ir_glyph(
                     font_data,
                     &mut responds_to_global_axes_cache,
                 );
-                let mut component = to_ir_component(c, static_metadata, base_glyph_axes, reset);
+                let mut component = to_ir_component(c, static_metadata, base_glyph_axes, reset)
+                    .map_err(|msg| {
+                        BadGlyph::new(
+                            fontra_glyph.name.clone(),
+                            BadGlyphKind::FrontendSpecific(msg),
+                        )
+                    })?;
                 // Base glyphs inherit only font axis values.
                 if !reset
                     && let Some(local_axes) = local_axes
@@ -844,9 +856,9 @@ pub(crate) fn to_ir_glyph(
                         }
                     }
                 }
-                component
+                Ok(component)
             })
-            .collect();
+            .collect::<Result<_, BadGlyph>>()?;
 
         for anchor in layer.glyph.anchors.iter() {
             let Some(name) = &anchor.name else {
@@ -1029,11 +1041,17 @@ fn axis_tuple(axis: &GlyphAxis) -> (UserCoord, UserCoord, UserCoord) {
 
 /// Similar to fontTools'
 /// [`normalizeValue`](https://github.com/fonttools/fonttools/blob/7af8bf5cbf/Lib/fontTools/varLib/models.py#L54-L84).
-fn normalize_glyph_axis_value(value: f64, axis: &GlyphAxis) -> NormalizedCoord {
+fn normalize_glyph_axis_value(value: f64, axis: &GlyphAxis) -> Result<NormalizedCoord, String> {
+    if !(axis.min_value <= axis.default_value && axis.default_value <= axis.max_value) {
+        return Err(format!(
+            "inconsistent glyph axis {:?} range: min={}, default={}, max={}",
+            axis.name, axis.min_value, axis.default_value, axis.max_value
+        ));
+    }
     let (min, default, max) = axis_tuple(axis);
     let value = value.clamp(min.to_f64(), max.to_f64());
     let converter = CoordConverter::unmapped(min, default, max);
-    DesignCoord::new(value).to_normalized(&converter)
+    Ok(DesignCoord::new(value).to_normalized(&converter))
 }
 
 fn to_ir_component(
@@ -1041,7 +1059,7 @@ fn to_ir_component(
     static_metadata: &StaticMetadata,
     base_glyph_axes: &[GlyphAxis],
     reset_unspecified_axes: bool,
-) -> Component {
+) -> Result<Component, String> {
     let global_axes = &static_metadata.all_source_axes;
     let location: NormalizedLocation = component
         .location
@@ -1054,20 +1072,22 @@ fn to_ir_component(
                     .and_then(|axes| axes.iter().find(|a| a.name == *name))
                     .map(|a| a.tag)
                     .or_else(|| global_axes.iter().find(|a| a.name == *name).map(|a| a.tag))?;
-                return Some((tag, normalize_glyph_axis_value(*value, glyph_axis)));
+                return Some(
+                    normalize_glyph_axis_value(*value, glyph_axis).map(|coord| (tag, coord)),
+                );
             }
             global_axes
                 .iter()
                 .find(|a| a.name == *name)
-                .map(|a| (a.tag, normalize_axis_value(*value, a)))
+                .map(|a| Ok((a.tag, normalize_axis_value(*value, a))))
         })
-        .collect();
-    Component::new_variable(
+        .collect::<Result<_, String>>()?;
+    Ok(Component::new_variable(
         component.name.clone(),
         component.transformation.clone(),
         location,
         reset_unspecified_axes,
-    )
+    ))
 }
 
 /// The sources that kern.
@@ -2519,7 +2539,7 @@ mod tests {
         assert_eq!(
             vec![-1.0, -0.25, 0.0, 0.5, 1.0],
             [-120.0, -25.0, 0.0, 50.0, 100.0]
-                .map(|v| normalize_glyph_axis_value(v, &axis).to_f64())
+                .map(|v| normalize_glyph_axis_value(v, &axis).unwrap().to_f64())
                 .to_vec(),
         );
     }

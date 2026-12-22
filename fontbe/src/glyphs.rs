@@ -373,7 +373,7 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
         };
 
         // Hopefully in time https://github.com/harfbuzz/boring-expansion-spec means we can drop this
-        let mut glyph = cubics_to_quadratics(glyph, static_metadata.units_per_em);
+        let mut glyph = cubics_to_quadratics(glyph, static_metadata.units_per_em)?;
 
         if !context.flags.contains(Flags::KEEP_DIRECTION) {
             glyph.reverse_contour_direction();
@@ -494,13 +494,13 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
     }
 }
 
-fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph {
+fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> Result<CheckedGlyph, Error> {
     let CheckedGlyph::Contour {
         name,
         paths: contours,
     } = glyph
     else {
-        return glyph; // nop for composite
+        return Ok(glyph); // nop for composite
     };
 
     trace!("Convert '{name}' to quadratic");
@@ -562,7 +562,7 @@ fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph 
 
             // At long last, actually convert something to quadratic
             let Some(quad_splines) = cubics_to_quadratic_splines(&cubics, tolerance) else {
-                panic!("'{name}': unable to convert to quadratic {cubics:?}");
+                return Err(Error::CubicToQuadraticError(name));
             };
             if quad_splines.len() != loc_iters.len() {
                 panic!(
@@ -607,10 +607,10 @@ fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph 
         }
     }
 
-    CheckedGlyph::Contour {
+    Ok(CheckedGlyph::Contour {
         name,
         paths: new_contours,
-    }
+    })
 }
 
 /// An [ir::Glyph] that has been confirmed to maintain invariants:
@@ -757,18 +757,18 @@ impl CheckedGlyph {
     }
 }
 
-pub(crate) fn affine_for(component: &Component) -> Affine {
+pub(crate) fn affine_for(component: &Component) -> Result<Affine, Error> {
     let glyf::Anchor::Offset { x: dx, y: dy } = component.anchor else {
-        panic!("Only offset anchor is supported");
+        return Err(Error::UnsupportedComponentAnchor);
     };
-    Affine::new([
+    Ok(Affine::new([
         component.transform.xx.to_f32().into(),
         component.transform.yx.to_f32().into(),
         component.transform.xy.to_f32().into(),
         component.transform.yy.to_f32().into(),
         dx.into(),
         dy.into(),
-    ])
+    ]))
 }
 
 #[derive(Debug)]
@@ -793,11 +793,14 @@ fn bbox_of_composite(
     for component in composite.components() {
         // The transform we get here has changed because it got turned into F2Dot14 and i16 parts
         // We could go get the "real" transform from IR but ... this seems to match fontmake so far
-        let affine = affine * affine_for(component);
+        let affine = affine * affine_for(component)?;
 
         let ref_glyph_name = glyph_order
             .glyph_name(component.glyph.to_u32() as usize)
-            .unwrap();
+            .ok_or_else(|| Error::OutOfBounds {
+                what: "composite component glyph id".into(),
+                value: component.glyph.to_string(),
+            })?;
         let Some(ref_glyph) = glyphs.get(ref_glyph_name) else {
             return Err(Error::MissingGlyphId(ref_glyph_name.clone()));
         };
@@ -1069,7 +1072,7 @@ mod tests {
         // Therefore, the number of converted quadratic segments increases as the UPEM
         // decreases, or decreases as the UPEM increases.
         let CheckedGlyph::Contour { paths, .. } =
-            cubics_to_quadratics(simple_static_contour_glyph(), upem)
+            cubics_to_quadratics(simple_static_contour_glyph(), upem).unwrap()
         else {
             panic!("Expected a contour glyph");
         };

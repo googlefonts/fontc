@@ -44,7 +44,7 @@ pub(super) fn get_cursive_rules(
     let mut result = Vec::new();
 
     for sub in subtables {
-        let coverage = sub.coverage().unwrap();
+        let coverage = sub.coverage()?;
         let entry_exits = sub.entry_exit_record();
         let data = sub.offset_data();
         for (gid, entry_exit) in coverage.iter().zip(entry_exits) {

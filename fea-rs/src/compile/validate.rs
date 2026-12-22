@@ -49,6 +49,8 @@ pub struct ValidationCtx<'a, V: VariationInfo> {
     // we cache these because they're reused a lot and slightly expensive to query
     // see <https://glyphsapp.com/learn/tokens#g-number-values>
     glyphs_app_number_idents: HashSet<SmolStr>,
+    defined_name_ids: HashSet<u16>,
+    stat_fallback_name_id: Option<(u16, Range<usize>)>,
 }
 
 impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
@@ -76,6 +78,8 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
             aalt_referenced_features: Default::default(),
             all_features: Default::default(),
             glyphs_app_number_idents: Default::default(),
+            defined_name_ids: Default::default(),
+            stat_fallback_name_id: None,
         }
     }
 
@@ -121,6 +125,14 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     /// perform any analysis required after seeing all items
     fn finalize(&mut self) {
         self.finalize_aalt();
+        if let Some((id, range)) = self.stat_fallback_name_id.take()
+            && !self.defined_name_ids.contains(&id)
+        {
+            self.error(
+                range,
+                format!("ElidedFallbackNameID '{id}' does not exist in name table"),
+            );
+        }
     }
 
     fn finalize_aalt(&mut self) {
@@ -212,7 +224,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
         self.validate_glyph_or_class(&node.glyph_class());
         self.mark_class_defs
             .insert(node.mark_class_name().text().clone());
-        self.validate_anchor(&node.anchor());
+        let anchor = node.anchor();
+        if anchor.null().is_some() {
+            self.error(anchor.range(), "markClass anchor cannot be NULL");
+        }
+        self.validate_anchor(&anchor);
     }
 
     fn validate_value_record_def(&mut self, node: &typed::ValueRecordDef) {
@@ -452,17 +468,21 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     };
                 }
                 typed::Os2TableItem::Metric(i) => {
-                    if matches!(i.keyword().kind, Kind::WinAscentKw | Kind::WinDescentKw) {
-                        let val = i.metric();
-                        match val.parse_simple() {
-                            None => {
-                                self.error(val.range(), "variable metrics not yet supports in OS/2")
-                            }
-                            Some(x) if x.is_negative() => {
-                                self.error(val.range(), "expected positive number")
-                            }
-                            Some(_) => (),
+                    let val = i.metric();
+                    match val.parse_simple() {
+                        None => {
+                            self.error(val.range(), "variable metrics not yet supports in OS/2")
                         }
+                        Some(x)
+                            if x.is_negative()
+                                && matches!(
+                                    i.keyword().kind,
+                                    Kind::WinAscentKw | Kind::WinDescentKw
+                                ) =>
+                        {
+                            self.error(val.range(), "expected positive number")
+                        }
+                        Some(_) => (),
                     }
                 }
                 typed::Os2TableItem::Number(item) => {
@@ -482,34 +502,82 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
 
     fn validate_stat(&mut self, node: &typed::StatTable) {
         let mut seen_fallback_name = false;
+        let declared_axes: HashSet<Tag> = node
+            .statements()
+            .filter_map(|item| match item {
+                typed::StatTableItem::DesignAxis(axis) => Some(axis.tag().to_raw()),
+                _ => None,
+            })
+            .collect();
         for item in node.statements() {
             match item {
-                typed::StatTableItem::ElidedFallbackName(_) => {
+                typed::StatTableItem::ElidedFallbackName(fallback) => {
                     if seen_fallback_name {
-                        self.error(item.range(), "fallback name must only be defined once");
+                        self.error(fallback.range(), "fallback name must only be defined once");
                     }
                     seen_fallback_name = true;
+                    if let Some(id) = fallback.elided_fallback_name_id() {
+                        match id.parse_unsigned() {
+                            Some(val) => {
+                                self.stat_fallback_name_id = Some((val, id.range()));
+                            }
+                            None => {
+                                self.error(id.range(), "ElidedFallbackNameID must be non-negative");
+                            }
+                        }
+                    } else {
+                        for name in fallback.names() {
+                            self.validate_name_spec(&name);
+                        }
+                    }
+                }
+                typed::StatTableItem::DesignAxis(axis) => {
+                    let ordering = axis.ordering();
+                    if ordering.parse_unsigned().is_none() {
+                        self.error(ordering.range(), "DesignAxis ordering must be non-negative");
+                    }
+                    for name in axis.names() {
+                        self.validate_name_spec(&name);
+                    }
                 }
                 typed::StatTableItem::AxisValue(axis) => {
                     let mut seen_location_format = None;
                     for item in axis.statements() {
-                        if let typed::StatAxisValueItem::Location(loc) = item {
-                            let format = match loc.value() {
-                                typed::StatLocationValue::Value(_) => 'a',
-                                typed::StatLocationValue::MinMax { .. } => 'b',
-                                typed::StatLocationValue::Linked { .. } => 'c',
-                            };
-                            let prev_format = seen_location_format.replace(format);
-                            match (prev_format, format) {
-                                (Some('a'), 'a') => (),
-                                (Some(_), 'a') => self.error(loc.range(), "multiple location statements, but previous statement was not format 'a'"),
-                                (Some(_), 'b' | 'c') => self.error(loc.range(),format!("location statement format '{format}' must be only statement")),
-                                _ => (),
+                        match item {
+                            typed::StatAxisValueItem::NameRecord(name) => {
+                                self.validate_name_spec(&name);
                             }
+                            typed::StatAxisValueItem::Location(loc) => {
+                                let tag = loc.tag();
+                                if !declared_axes.contains(&tag.to_raw()) {
+                                    self.error(
+                                        tag.range(),
+                                        "axis tag not declared in a DesignAxis statement",
+                                    );
+                                }
+                                let format = match loc.value() {
+                                    typed::StatLocationValue::Value(_) => 'a',
+                                    typed::StatLocationValue::MinMax { .. } => 'b',
+                                    typed::StatLocationValue::Linked { .. } => 'c',
+                                };
+                                let prev_format = seen_location_format.replace(format);
+                                match (prev_format, format) {
+                                    (Some('a'), 'a') => (),
+                                    (Some(_), 'a') => self.error(loc.range(), "multiple location statements, but previous statement was not format 'a'"),
+                                    (Some(_), 'b' | 'c') => self.error(loc.range(), format!("location statement format '{format}' must be only statement")),
+                                    _ => (),
+                                }
+                            }
+                            typed::StatAxisValueItem::Flag(_) => (),
                         }
                     }
+                    if seen_location_format.is_none() {
+                        self.error(
+                            axis.range(),
+                            "AxisValue must contain at least one location statement",
+                        );
+                    }
                 }
-                _ => (),
             }
         }
         if !seen_fallback_name {
@@ -523,8 +591,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     fn validate_name(&mut self, node: &typed::NameTable) {
         for record in node.statements() {
             let name_id = record.name_id();
-            if let Err(e) = name_id.parse() {
-                self.error(name_id.range(), e);
+            match name_id.parse() {
+                Ok(id) => {
+                    self.defined_name_ids.insert(id);
+                }
+                Err(e) => self.error(name_id.range(), e),
             }
             self.validate_name_spec(&record.entry());
         }
@@ -626,6 +697,12 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 );
                 //TODO: richer error, showing suggested input
             }
+        }
+        if prev.is_none() {
+            self.error(
+                node.range(),
+                "head table must include a 'FontRevision' statement",
+            );
         }
     }
 
@@ -786,6 +863,31 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 self.warning(node.keyword().range(), format!("missing '{kind}' node"));
             }
         }
+        for c in node.characters() {
+            if let Err(e) = c.value().parse_char() {
+                self.error(c.value().range(), e);
+            }
+        }
+        if let Some(names) = node.feat_ui_label_name() {
+            for spec in names.statements() {
+                self.validate_name_spec(&spec);
+            }
+        }
+        if let Some(names) = node.feat_tooltip_text_name() {
+            for spec in names.statements() {
+                self.validate_name_spec(&spec);
+            }
+        }
+        if let Some(names) = node.sample_text_name() {
+            for spec in names.statements() {
+                self.validate_name_spec(&spec);
+            }
+        }
+        for names in node.param_ui_label_name() {
+            for spec in names.statements() {
+                self.validate_name_spec(&spec);
+            }
+        }
     }
 
     fn validate_aalt_feature(&mut self, node: &typed::Feature) {
@@ -845,6 +947,55 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 "size feature must include a 'parameters' statement",
             ),
             Some(param) => {
+                fn is_valid_decipoint(node: &typed::FloatLike) -> bool {
+                    match node {
+                        typed::FloatLike::Number(n) => n.parse_unsigned().is_some(),
+                        typed::FloatLike::Float(f) => {
+                            u16::try_from((f.parse() * 10.0).round() as i16).is_ok()
+                        }
+                    }
+                }
+                let design_size = param.design_size();
+                if !is_valid_decipoint(&design_size) {
+                    self.error(
+                        design_size.range(),
+                        "design size must be a non-negative decipoint value",
+                    );
+                }
+                let subfamily = param.subfamily();
+                match subfamily.parse_unsigned() {
+                    None => {
+                        self.error(
+                            subfamily.range(),
+                            "subfamily identifier must be a non-negative integer",
+                        );
+                    }
+                    Some(id) if id != 0 => {
+                        match param.range_start() {
+                            None => self.error(
+                                param.range(),
+                                "range start and end required when subfamily is non-zero",
+                            ),
+                            Some(start) if !is_valid_decipoint(&start) => self.error(
+                                start.range(),
+                                "range start must be a non-negative decipoint value",
+                            ),
+                            Some(_) => (),
+                        }
+                        match param.range_end() {
+                            None => self.error(
+                                param.range(),
+                                "range start and end required when subfamily is non-zero",
+                            ),
+                            Some(end) if !is_valid_decipoint(&end) => self.error(
+                                end.range(),
+                                "range end must be a non-negative decipoint value",
+                            ),
+                            Some(_) => (),
+                        }
+                    }
+                    Some(_) => (),
+                }
                 if param.subfamily().parse_signed() == 0
                     && param.range_start().map(|x| x.parse() as i32).unwrap_or(0) == 0
                     && param.range_end().map(|x| x.parse() as i32).unwrap_or(0) == 0
@@ -987,7 +1138,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
             typed::GposStatement::Type4(rule) => {
                 self.validate_glyph_or_class(&rule.base());
                 for mark in rule.attachments() {
-                    self.validate_anchor(&mark.anchor());
+                    let anchor = mark.anchor();
+                    if anchor.null().is_some() {
+                        self.error(anchor.range(), "mark-to-base anchor cannot be NULL");
+                    }
+                    self.validate_anchor(&anchor);
                     match mark.mark_class_name() {
                         Some(name) => self.validate_mark_class(&name),
                         None => {
@@ -1004,7 +1159,15 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     for mark in component.attachments() {
                         let anchor = mark.anchor();
                         match mark.mark_class_name() {
-                            Some(name) => self.validate_mark_class(&name),
+                            Some(name) => {
+                                if anchor.null().is_some() {
+                                    self.error(
+                                        anchor.range(),
+                                        "mark-to-ligature attachment with mark class cannot have NULL anchor",
+                                    );
+                                }
+                                self.validate_mark_class(&name);
+                            }
                             None => {
                                 if anchor.null().is_none() {
                                     self.error(
@@ -1021,7 +1184,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
             typed::GposStatement::Type6(rule) => {
                 self.validate_glyph_or_class(&rule.base());
                 for mark in rule.attachments() {
-                    self.validate_anchor(&mark.anchor());
+                    let anchor = mark.anchor();
+                    if anchor.null().is_some() {
+                        self.error(anchor.range(), "mark-to-mark anchor cannot be NULL");
+                    }
+                    self.validate_anchor(&anchor);
                     match mark.mark_class_name() {
                         Some(name) => self.validate_mark_class(&name),
                         None => {
@@ -1073,6 +1240,9 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                 seen_inline = true;
                 self.validate_value_record(&value);
             }
+        }
+        if let Some(value) = node.trailing_value_record() {
+            self.validate_value_record(&value);
         }
     }
 
@@ -1399,8 +1569,13 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
     }
 
     fn validate_cid(&mut self, cid: &typed::Cid) {
-        if self.glyph_map.get(&cid.parse()).is_none() {
-            self.error(cid.range(), "CID not in font");
+        match cid.try_parse() {
+            Ok(val) => {
+                if self.glyph_map.get(&val).is_none() {
+                    self.error(cid.range(), "CID not in font");
+                }
+            }
+            Err(e) => self.error(cid.range(), format!("invalid CID: {e}")),
         }
     }
 
@@ -1463,6 +1638,37 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
         for metric in node.all_metrics() {
             self.validate_metric(&metric);
         }
+
+        if let Some(devices) = node.device() {
+            for dev in devices {
+                self.validate_device(&dev);
+            }
+        }
+    }
+
+    fn validate_device(&mut self, device: &typed::Device) {
+        if device.null().is_some() {
+            return;
+        }
+        let mut count = 0;
+        for (ppem, pix) in device.entries() {
+            count += 1;
+            if ppem.parse_unsigned().is_none() {
+                self.error(
+                    ppem.range(),
+                    "ppem size must be a non-negative 16-bit integer",
+                );
+            }
+            if i8::try_from(pix.parse_signed()).is_err() {
+                self.error(
+                    pix.range(),
+                    "device delta must fit in signed 8-bit integer (-128..=127)",
+                );
+            }
+        }
+        if count == 0 {
+            self.error(device.range(), "device table must contain at least one entry");
+        }
     }
 
     fn validate_anchor(&mut self, anchor: &typed::Anchor) {
@@ -1474,6 +1680,15 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
         if let Some((one, two)) = anchor.coords() {
             self.validate_metric(&one);
             self.validate_metric(&two);
+        }
+        if let Some(point) = anchor.contourpoint()
+            && point.parse_unsigned().is_none()
+        {
+            self.error(point.range(), "contourpoint index must be non-negative");
+        }
+        if let Some((x_dev, y_dev)) = anchor.devices() {
+            self.validate_device(&x_dev);
+            self.validate_device(&y_dev);
         }
     }
 
@@ -1613,9 +1828,15 @@ fn validate_name_string_encoding(
     to_scan = &to_scan[1..to_scan.len() - 1];
     let token_start = string.range().start;
     let mut cur_off = 1;
+    let mut win_u16 = Vec::new();
     while !to_scan.is_empty() {
         match to_scan.bytes().position(|b| b == b'\\') {
-            None => to_scan = "",
+            None => {
+                if platform == WIN_PLATFORM_ID {
+                    win_u16.extend(to_scan.encode_utf16());
+                }
+                to_scan = "";
+            }
             Some(pos) if platform == WIN_PLATFORM_ID => {
                 let range_start = token_start + cur_off + pos;
                 if let Some(val) = to_scan.get(pos + 1..pos + 5) {
@@ -1628,13 +1849,17 @@ fn validate_name_string_encoding(
                             ),
                         ));
                     }
+                    win_u16.extend(to_scan[..pos].encode_utf16());
+                    if let Ok(code_unit) = u16::from_str_radix(val, 16) {
+                        win_u16.push(code_unit);
+                    }
                 } else {
                     return Err((
                         range_start..range_start + to_scan[pos..].len(),
                         "windows escape sequences must be four hex digits long".into(),
                     ));
                 }
-                cur_off += to_scan[..pos].len();
+                cur_off += to_scan[..pos].len() + 5;
                 to_scan = &to_scan[pos + 5..];
             }
             Some(pos) => {
@@ -1666,6 +1891,9 @@ fn validate_name_string_encoding(
                 to_scan = &to_scan[pos + 3..];
             }
         }
+    }
+    if platform == WIN_PLATFORM_ID && String::from_utf16(&win_u16).is_err() {
+        return Err((string.range(), "invalid UTF-16 escape sequence".into()));
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use std::{
 };
 
 use fontdrasil::orchestration::{Access, AccessBuilder, Work};
-use fontir::orchestration::WorkId as FeWorkId;
+use fontir::{ir::GlyphOrder, orchestration::WorkId as FeWorkId};
 use write_fonts::{
     OtRound, dump_table,
     tables::{
@@ -226,7 +226,7 @@ impl MaxBuilder {
     }
 
     // FontTools maxp <https://github.com/fonttools/fonttools/blob/e8146a6d0725d398cfa110cba683946ee762f8e2/Lib/fontTools/ttLib/tables/_m_a_x_p.py#L53>
-    fn update_composite_limits(&mut self) -> GlyphLimits {
+    fn update_composite_limits(&mut self, glyph_order: &GlyphOrder) -> Result<GlyphLimits, Error> {
         let mut pending = self
             .glyph_info
             .iter()
@@ -236,22 +236,25 @@ impl MaxBuilder {
         let mut components: Vec<Option<GlyphLimits>> = Vec::with_capacity(8);
         while !pending.is_empty() {
             let size_before = pending.len();
-            pending.retain(|gid| {
-                let glyph_info = self.glyph_info.get(gid).unwrap();
+            let mut next_pending = Vec::with_capacity(pending.len());
+            for gid in pending {
+                let glyph_info = self.glyph_info.get(&gid).unwrap();
                 components.clear();
-                components.extend(
-                    glyph_info
-                        .components
-                        .as_ref()
-                        .unwrap()
-                        .iter()
-                        .map(|gid| self.glyph_info.get(gid).unwrap().limits),
-                );
+                for comp_gid in glyph_info.components.as_ref().unwrap() {
+                    let info = self.glyph_info.get(comp_gid).ok_or_else(|| {
+                        Error::OutOfBounds {
+                            what: "composite component glyph id".into(),
+                            value: comp_gid.to_string(),
+                        }
+                    })?;
+                    components.push(info.limits);
+                }
 
                 // If we contain components whose limits are not yet known we can't proceed
                 // Simple glyphs always know, so this only applies to nested composites
                 if !components.iter().all(|limits| limits.is_some()) {
-                    return true;
+                    next_pending.push(gid);
+                    continue;
                 }
                 // We know the limits of all child components; a final result is achievable
                 let limit = components.iter().map(|limits| limits.unwrap()).fold(
@@ -262,17 +265,20 @@ impl MaxBuilder {
                         max_depth: acc.max_depth.max(e.max_depth + 1),
                     },
                 );
-                self.glyph_info.get_mut(gid).unwrap().limits = Some(limit);
+                self.glyph_info.get_mut(&gid).unwrap().limits = Some(limit);
                 overall_max = overall_max.max(limit);
-                false
-            });
-            assert!(
-                pending.len() < size_before,
-                "Stuck with {size_before} of unknown depth"
-            );
+            }
+            pending = next_pending;
+            if pending.len() >= size_before {
+                let stalled = pending
+                    .iter()
+                    .filter_map(|gid| glyph_order.glyph_name(gid.to_u32() as usize).cloned())
+                    .collect();
+                return Err(Error::CompositesStalled(stalled));
+            }
         }
 
-        overall_max
+        Ok(overall_max)
     }
 }
 
@@ -399,7 +405,7 @@ impl Work<Context, AnyWorkId, Error> for MetricAndLimitWork {
                 });
 
         // Might as well do maxp while we're here
-        let composite_limits = max_builder.update_composite_limits();
+        let composite_limits = max_builder.update_composite_limits(&glyph_order)?;
         let maxp = Maxp {
             num_glyphs: glyph_order.len().try_into().unwrap(),
             // maxp computes it's version based on whether fields are set

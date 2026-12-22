@@ -448,7 +448,7 @@ impl Path {
     /// (which in a .glyphs file is the last one).
     fn reverse_direction(&mut self) {
         self.nodes.reverse();
-        if self.closed {
+        if self.closed && !self.nodes.is_empty() {
             self.nodes.rotate_left(1);
         }
         // a node's type describes the segment ending at it
