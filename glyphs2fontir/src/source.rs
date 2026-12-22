@@ -196,7 +196,11 @@ impl Source for GlyphsIrSource {
     fn compilation_flags(&self) -> Flags {
         let mut flags = Flags::empty();
 
-        let master = self.font_info.font.default_master();
+        let Some(master) = self.font_info.font.default_master() else {
+            // UNREACHABLE: FontInfo construction rejects fonts without a valid default master.
+            log::error!("font has no default master; returning empty compilation flags");
+            return flags;
+        };
         if let Some(filters) = master
             .user_data
             .get(UFO2FT_FILTERS)
@@ -331,9 +335,18 @@ struct ExportStyle<'a> {
 impl<'a> ExportStyle<'a> {
     fn new(font: &'a Font, export: Option<&'a glyphs_reader::Instance>) -> Self {
         Self {
-            style_name: export.map_or(font.default_master().name.as_str(), |instance| {
-                instance.name.as_str()
-            }),
+            style_name: export.map_or_else(
+                || {
+                    font.default_master()
+                        .map(|m| m.name.as_str())
+                        .unwrap_or_else(|| {
+                            // UNREACHABLE: validated fonts always have a default master.
+                            log::error!("font has no default master; using empty style name");
+                            ""
+                        })
+                },
+                |instance| instance.name.as_str(),
+            ),
             link_style: export
                 .and_then(|instance| instance.link_style.as_deref())
                 .filter(|name| !name.is_empty() && *name != "Regular"),
@@ -1068,18 +1081,17 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         let number_values = get_number_values(font_info, font);
         let stat_axes = to_stat_axes(font, &axes);
 
+        let default_master = font
+            .default_master()
+            .ok_or_else(|| BadSource::custom("", "Font has no default master"))?;
+
         // negate the italic angle because it's clockwise in Glyphs.app whereas it's
         // counter-clockwise in UFO/OpenType and our GlobalMetrics follow the latter
         // https://github.com/googlefonts/glyphsLib/blob/f162e7/Lib/glyphsLib/builder/masters.py#L36
-        let italic_angle = font
-            .default_master()
-            .italic_angle()
-            .map(|v| -v)
-            .unwrap_or(0.0);
+        let italic_angle = default_master.italic_angle().map(|v| -v).unwrap_or(0.0);
 
         warn_master_font_custom_param_mismatch(font);
 
-        let default_master = font.default_master();
         let selection_flags = selection_flags(font, default_master, export);
 
         // GDEF categories for .glyphs sources are now computed using a two-phase approach:
@@ -1440,7 +1452,12 @@ fn get_number_values(
     fontinfo: &FontInfo,
     font: &Font,
 ) -> Option<HashMap<NormalizedLocation, BTreeMap<SmolStr, OrderedFloat<f64>>>> {
-    if font.default_master().number_values.is_empty() {
+    let Some(default_master) = font.default_master() else {
+        // UNREACHABLE: StaticMetadataWork requires a valid default master.
+        log::error!("font has no default master; skipping number values");
+        return None;
+    };
+    if default_master.number_values.is_empty() {
         return None;
     }
     let values = font
@@ -1615,7 +1632,11 @@ impl Work<Context, WorkId, Error> for KerningLocationsWork {
         // kerning so the kern interpolates across them instead of being pinned
         // toward 0. Check both LTR and RTL kerning -- a master that kerns only
         // RTL is not kernless (fontc#1857 was exactly that miss).
-        let default_master_id = font.default_master().id.clone();
+        let default_master_id = font
+            .default_master()
+            .ok_or_else(|| BadSource::custom("", "Font has no default master"))?
+            .id
+            .clone();
         kerning_locations.locations = font_info
             .master_positions
             .iter()
@@ -2474,7 +2495,13 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
 
     #[tracing::instrument(name = "glyphs2fontir::ColorGlyphsWork::exec", skip_all)]
     fn exec(&self, context: &Context) -> Result<(), Error> {
-        let default_master_id = self.font_info.font.default_master().id.as_str();
+        let default_master_id = self
+            .font_info
+            .font
+            .default_master()
+            .ok_or_else(|| BadSource::custom("", "Font has no default master"))?
+            .id
+            .as_str();
 
         if self.font_info.color_glyphs.is_empty() {
             return Ok(());
@@ -2520,7 +2547,11 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
 /// (because master-level handlers happen to run after font-level ones).
 /// <https://github.com/googlefonts/fontc/issues/1856>
 fn warn_master_font_custom_param_mismatch(font: &Font) {
-    let default_master = font.default_master();
+    let Some(default_master) = font.default_master() else {
+        // UNREACHABLE: StaticMetadataWork::exec already verified default_master() is Some.
+        log::error!("font has no default master; skipping custom parameter mismatch check");
+        return;
+    };
     let fc = &font.custom_parameters;
     let mc = &default_master.custom_parameters;
 
@@ -5476,7 +5507,9 @@ unitsPerEm = 1000;
             None,
         )
         .unwrap();
-        decompose_components_from_user_data(&source.font_info.font.default_master().user_data)
+        decompose_components_from_user_data(
+            &source.font_info.font.default_master().unwrap().user_data,
+        )
     }
 
     #[test]

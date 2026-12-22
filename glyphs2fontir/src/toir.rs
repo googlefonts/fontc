@@ -587,11 +587,18 @@ impl FontInfo {
             // built at the export's location, else at the master's
             let location = match export_index {
                 Some(index) => font.instances[index].axes_values.clone(),
-                None => font.default_master().axes_values.clone(),
+                None => {
+                    let Some(default_master) = font.default_master() else {
+                        return bad_source("Font has no default master".to_string());
+                    };
+                    default_master.axes_values.clone()
+                }
             };
             font.apply_alternate_layers(&location);
-            if let Some(index) = export_index {
-                font.apply_instance_parameters(index);
+            if let Some(index) = export_index
+                && let Err(e) = font.apply_instance_parameters(index)
+            {
+                return bad_source(e.to_string());
             }
             export_index
         } else {
@@ -1075,7 +1082,10 @@ fn split_color_glyphs(font: Font) -> Result<(Font, IndexMap<SmolStr, Vec<SmolStr
     // <https://github.com/googlefonts/glyphsLib/blob/99328059ec4799956ecef3d47ebcc13ae70dacff/Lib/glyphsLib/builder/glyph.py#L309-L357>
     let mut font = font;
     let mut color_glyphs: IndexMap<SmolStr, Vec<SmolStr>> = Default::default();
-    let default_master_id = font.default_master().id.clone();
+    let Some(default_master) = font.default_master() else {
+        return bad_source("Font has no default master".to_string());
+    };
+    let default_master_id = default_master.id.clone();
     let master_ids: Vec<String> = font.masters.iter().map(|m| m.id.clone()).collect();
     let mut layer_glyph_names = ColrLayerGlyphNames::default();
 
@@ -1338,7 +1348,7 @@ mod tests {
     #[test]
     fn colrv0_glyph_with_empty_palette_layers_is_skipped() {
         let mut font = Font::load(&testdata_dir().join("glyphs3/COLRv0-1layer.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
 
         // Add a glyph "CR" with palette layers but no shapes
         let cr_glyph = Glyph {
@@ -1541,7 +1551,7 @@ mod tests {
     fn colrv0_unmatched_intermediate_does_not_make_base_a_color_glyph() {
         let mut font =
             Font::load(&testdata_dir().join("glyphs3/COLRv0-2masters-brace.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
         insert_glyph(
             &mut font,
             "B",
@@ -1582,7 +1592,7 @@ mod tests {
     fn colrv0_unmatched_intermediate_keeps_colored_master_base() {
         let mut font =
             Font::load(&testdata_dir().join("glyphs3/COLRv0-2masters-brace.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
         insert_glyph(
             &mut font,
             "D",
@@ -1613,7 +1623,7 @@ mod tests {
     fn colrv0_duplicate_palette_indices_pair_intermediates_by_occurrence() {
         let mut font =
             Font::load(&testdata_dir().join("glyphs3/COLRv0-2masters-brace.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
         insert_glyph(
             &mut font,
             "C",
@@ -1767,7 +1777,7 @@ mod tests {
     fn colrv0_components_use_first_palette_layer_with_index() {
         let mut font =
             Font::load(&testdata_dir().join("glyphs3/COLRv0-components.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
         let color_glyph_layers = |name: &str, palette_layers: &[(i64, bool)]| {
             let mut layers = vec![master_layer(&master_id, 0.0)];
             for (i, &(palette, has_shape)) in palette_layers.iter().enumerate() {
@@ -1835,7 +1845,7 @@ mod tests {
     #[test]
     fn colrv1_glyph_with_empty_color_layer_is_skipped() {
         let mut font = Font::load(&testdata_dir().join("glyphs3/COLRv1-gradient.glyphs")).unwrap();
-        let master_id = font.default_master().id.clone();
+        let master_id = font.default_master().unwrap().id.clone();
 
         // Add a glyph "empty_color" with a color layer but no shapes
         let empty_glyph = Glyph {
