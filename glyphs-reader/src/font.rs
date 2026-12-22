@@ -4653,9 +4653,7 @@ impl Font {
 
     pub fn color_palettes(&self) -> Option<&Vec<Vec<Color>>> {
         self.default_master()
-            .custom_parameters
-            .color_palettes
-            .as_ref()
+            .and_then(|m| m.custom_parameters.color_palettes.as_ref())
             .or(self.custom_parameters.color_palettes.as_ref())
     }
 
@@ -4928,8 +4926,8 @@ impl Font {
         RawFont::load(glyphs_file.as_ref()).and_then(Font::try_from)
     }
 
-    pub fn default_master(&self) -> &FontMaster {
-        &self.masters[self.default_master_idx]
+    pub fn default_master(&self) -> Option<&FontMaster> {
+        self.masters.get(self.default_master_idx)
     }
 
     /// Apply the alternate (bracket) layers for a static font built at
@@ -4979,8 +4977,17 @@ impl Font {
     ///
     /// For now those are 'Replace Prefix', 'Replace Feature', 'Rename
     /// Glyphs', then 'Reencode Glyphs'.
-    pub fn apply_instance_parameters(&mut self, index: usize) {
-        let params = &self.instances[index].custom_parameters;
+    pub fn apply_instance_parameters(&mut self, index: usize) -> Result<(), Error> {
+        let params = &self
+            .instances
+            .get(index)
+            .ok_or_else(|| {
+                Error::BadValue(format!(
+                    "instance index {index} out of bounds (len {})",
+                    self.instances.len()
+                ))
+            })?
+            .custom_parameters;
         let prefix_replacements = params.replace_prefix.clone();
         let feature_replacements = params.replace_feature.clone();
         let renames = params.rename_glyphs.clone().unwrap_or_default();
@@ -4989,6 +4996,7 @@ impl Font {
         self.replace_features(&feature_replacements);
         self.rename_glyphs(&renames);
         self.reencode_glyphs(reencodings);
+        Ok(())
     }
 
     /// Apply 'Replace Prefix': each entry replaces the code of the prefixes
@@ -5604,7 +5612,7 @@ unitsPerEm = 1000;
     }
 
     fn assert_wght_var_metrics(font: &Font) {
-        let default_master = font.default_master();
+        let default_master = font.default_master().unwrap();
         assert_eq!(737.0, default_master.ascender().unwrap());
         assert_eq!(-42.0, default_master.descender().unwrap());
     }
@@ -6192,7 +6200,7 @@ slant = (10);
         assert_eq!(
             (132.0, 2),
             (
-                font.default_master().axes_values[wght_idx].into_inner(),
+                font.default_master().unwrap().axes_values[wght_idx].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6272,7 +6280,7 @@ slant = (10);
         assert_eq!(
             (22.0, 0),
             (
-                font.default_master().axes_values[0].into_inner(),
+                font.default_master().unwrap().axes_values[0].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6600,7 +6608,7 @@ etc;
         assert_eq!(
             (400.0, 1),
             (
-                font.default_master().axes_values[wght_idx].into_inner(),
+                font.default_master().unwrap().axes_values[wght_idx].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6641,7 +6649,7 @@ etc;
     #[test]
     fn read_typo_whatsits() {
         let font = Font::load(&glyphs2_dir().join("WghtVar_OS2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(Some(1193), master.custom_parameters.typo_ascender);
         assert_eq!(Some(-289), master.custom_parameters.typo_descender);
     }
@@ -6871,7 +6879,7 @@ etc;
     #[test]
     fn v2_alignment_zones_to_metrics() {
         let font = Font::load(&glyphs2_dir().join("alignment_zones_v2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
 
         assert_eq!(master.get_metric("ascender"), Some((800., 17.)));
         assert_eq!(master.get_metric("cap height"), Some((700., 16.)));
@@ -6889,7 +6897,7 @@ etc;
         // it is not relevant to build OS/2 and MVAR tables.
         // We match glyphsLib and only consider the first metric with a given name.
         let font = Font::load(&glyphs3_dir().join("WghtVar_OS2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
 
         assert_eq!(master.get_metric("x-height"), Some((501., 0.)));
     }
@@ -6897,7 +6905,7 @@ etc;
     #[test]
     fn v2_preserve_custom_alignment_zones() {
         let font = Font::load(&glyphs2_dir().join("alignment_zones_v2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(master.get_metric("zone 1"), Some((1000., 20.)));
         assert_eq!(master.get_metric("zone 2"), Some((-100., -15.)));
     }
@@ -7091,7 +7099,7 @@ unitsPerEm = 1000;
 
         let font = Font::load(&glyphs2_dir().join("MasterNameNotExactlyItalic.glyphs")).unwrap();
 
-        assert_eq!(font.default_master().name, "ThinItalic");
+        assert_eq!(font.default_master().unwrap().name, "ThinItalic");
     }
 
     // We had a bug where if a master wasn't at a mapping point the Axis Mapping was modified
@@ -7270,7 +7278,7 @@ unitsPerEm = 1000;
     #[test]
     fn zero_value_metrics() {
         let font = Font::load(&glyphs3_dir().join("ZeroMetrics.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(master.ascender(), Some(789.));
         // this has no value set, but has overshoot set, so this should be a 0
         assert_eq!(master.cap_height(), Some(0.));
