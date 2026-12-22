@@ -221,8 +221,16 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     }
 
     fn add_language_system(&mut self, language_system: typed::LanguageSystem) {
-        let script = language_system.script().to_raw();
-        let language = language_system.language().to_raw();
+        let (Some(script), Some(language)) = (language_system.script(), language_system.language())
+        else {
+            self.error(
+                language_system.range(),
+                "languagesystem statement missing script or language tag",
+            );
+            return;
+        };
+        let script = script.to_raw();
+        let language = language.to_raw();
         self.default_lang_systems
             .insert(LanguageSystem { script, language });
     }
@@ -1362,7 +1370,10 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     }
 
     fn add_feature(&mut self, feature: typed::Feature) {
-        let tag = feature.tag();
+        let Some(tag) = feature.tag() else {
+            self.error(feature.range(), "feature block missing tag");
+            return;
+        };
         let tag_raw = tag.to_raw();
         self.start_feature(tag, None);
         if tag_raw == tags::AALT {
