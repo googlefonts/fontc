@@ -306,28 +306,32 @@ pub struct GvarFragment {
 }
 
 impl GvarFragment {
-    pub fn to_deltas(&self, axis_order: &[Tag]) -> Vec<GlyphDeltas> {
-        self.deltas
-            .iter()
-            .filter_map(|(region, deltas)| {
-                if region.is_default() {
-                    return None;
-                }
+    pub fn to_deltas(&self, axis_order: &[Tag]) -> Result<Vec<GlyphDeltas>, Error> {
+        let mut result = Vec::with_capacity(self.deltas.len());
+        for (region, deltas) in &self.deltas {
+            if region.is_default() {
+                continue;
+            }
 
-                // Variation of no point has limited entertainment value
-                if deltas.is_empty() || deltas.iter().all(|d| !d.required) {
-                    return None;
-                }
+            // Variation of no point has limited entertainment value
+            if deltas.is_empty() || deltas.iter().all(|d| !d.required) {
+                continue;
+            }
 
-                let coordinates = axis_order
-                    .iter()
-                    .map(|axis| *region.get(axis).unwrap())
-                    .map(Into::into)
-                    .collect();
-
-                Some(GlyphDeltas::new(coordinates, deltas.clone()))
-            })
-            .collect()
+            let mut coordinates = Vec::with_capacity(axis_order.len());
+            for axis in axis_order {
+                let tent = region
+                    .get(axis)
+                    .copied()
+                    .ok_or_else(|| Error::MissingRegionAxis {
+                        glyph: self.glyph_name.clone(),
+                        axis: *axis,
+                    })?;
+                coordinates.push(tent.into());
+            }
+            result.push(GlyphDeltas::new(coordinates, deltas.clone()));
+        }
+        Ok(result)
     }
 }
 
@@ -886,7 +890,8 @@ mod tests {
                 ],
             )],
         }
-        .to_deltas(&[Tag::new(b"wght")]);
+        .to_deltas(&[Tag::new(b"wght")])
+        .unwrap();
         assert!(!deltas.is_empty(), "{deltas:?}");
     }
 
@@ -897,8 +902,39 @@ mod tests {
             glyph_name: "blah".into(),
             deltas: vec![(non_default_region(), vec![can_omit; 3])],
         }
-        .to_deltas(&[Tag::new(b"wght")]);
+        .to_deltas(&[Tag::new(b"wght")])
+        .unwrap();
         assert!(deltas.is_empty(), "{deltas:?}");
+    }
+
+    #[test]
+    fn to_deltas_returns_err_when_region_misses_axis() {
+        let wght = Tag::new(b"wght");
+        let wdth = Tag::new(b"wdth");
+        let mut region = VariationRegion::default();
+        region.insert(
+            wght,
+            Tent::new(
+                NormalizedCoord::new(0.0),
+                NormalizedCoord::new(1.0),
+                NormalizedCoord::new(1.0),
+            ),
+        );
+        let fragment = GvarFragment {
+            glyph_name: "a".into(),
+            deltas: vec![(region, vec![GlyphDelta::required(10, 0)])],
+        };
+
+        let result = fragment.to_deltas(&[wght, wdth]);
+
+        assert!(
+            matches!(
+                result,
+                Err(Error::MissingRegionAxis { ref glyph, axis })
+                    if glyph.as_str() == "a" && axis == wdth
+            ),
+            "expected MissingRegionAxis for glyph 'a' and axis 'wdth', got {result:?}"
+        );
     }
 
     // kerning needs to be sort such that (glyph, glyph) comes first, then

@@ -141,6 +141,8 @@ pub enum Error {
         record: NameRecord,
         problem: NameRecordProblem,
     },
+    #[error("Missing axis '{axis}' in variation region for '{glyph}'")]
+    MissingRegionAxis { glyph: GlyphName, axis: Tag },
 }
 
 /// Why a name record cannot be written
