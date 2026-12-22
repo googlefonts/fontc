@@ -28,6 +28,8 @@ pub enum Error {
     IoError(#[from] io::Error),
     #[error(transparent)]
     FeaCompileError(#[from] CompilerError),
+    #[error(transparent)]
+    FontIrError(#[from] fontir::error::Error),
     #[error("failed to merge the masters' features: {0}")]
     FeaMergeError(#[from] fea_rs::compile::MergeError),
     #[error(

@@ -68,18 +68,16 @@ impl FeatureVariationsProvider {
             fontir::feature_variations::overlay_feature_variations(conditional_subs);
         let (lookups, lookup_map) = make_substitution_lookups(&substitutions, glyph_order);
 
-        let conditions = substitutions
-            .iter()
-            .map(|(cond_set, subs)| {
-                let mut indices = subs
-                    .iter()
-                    .map(|subs| lookup_map.get(&subs).copied().unwrap())
-                    .collect::<Vec<_>>();
-                indices.sort();
-                let condition_set = cond_set.to_condition_set(static_metadata);
-                (condition_set, indices)
-            })
-            .collect::<Vec<_>>();
+        let mut conditions = Vec::with_capacity(substitutions.len());
+        for (cond_set, subs) in &substitutions {
+            let mut indices = subs
+                .iter()
+                .map(|subs| lookup_map.get(&subs).copied().unwrap())
+                .collect::<Vec<_>>();
+            indices.sort();
+            let condition_set = cond_set.to_condition_set(static_metadata)?;
+            conditions.push((condition_set, indices));
+        }
 
         Ok(FeatureVariationsProvider {
             tags: ir_variations.features.clone(),

@@ -11,7 +11,7 @@ use write_fonts::{
 };
 
 use crate::{
-    error::Error,
+    error::{Error, GlyphProblem},
     metrics_and_limits::MetricsBuilder,
     orchestration::{AnyWorkId, BeWork, Context, WorkId},
 };
@@ -72,29 +72,28 @@ impl Work<Context, AnyWorkId, Error> for VerticalMetricsWork {
             .at(static_metadata.default_location());
 
         // Collate vertical metrics
-        let builder =
-            glyph_order
-                .iter()
-                .fold(MetricsBuilder::default(), |mut builder, (_gid, gn)| {
-                    let glyph = context.ir.get_glyph(gn.clone());
-                    let instance = glyph.default_instance();
+        let mut builder = MetricsBuilder::default();
+        for (_gid, gn) in glyph_order.iter() {
+            let glyph = context.ir.get_glyph(gn.clone());
+            let instance = glyph
+                .default_instance()
+                .ok_or_else(|| Error::GlyphError(gn.clone(), GlyphProblem::MissingDefault))?;
 
-                    // https://github.com/googlefonts/ufo2ft/blob/2f11b0ff/Lib/ufo2ft/outlineCompiler.py#L882-L890
-                    let advance = instance.height(&default_metrics);
-                    let vertical_origin = instance.vertical_origin(&default_metrics);
+            // https://github.com/googlefonts/ufo2ft/blob/2f11b0ff/Lib/ufo2ft/outlineCompiler.py#L882-L890
+            let advance = instance.height(&default_metrics);
+            let vertical_origin = instance.vertical_origin(&default_metrics);
 
-                    let glyph = context.glyphs.get(&WorkId::GlyfFragment(gn.clone()).into());
+            let glyph = context.glyphs.get(&WorkId::GlyfFragment(gn.clone()).into());
 
-                    let side_bearing = vertical_origin
-                        - glyph.data.bbox().map(|bbox| bbox.y_max).unwrap_or_default();
-                    let bounds_advance = glyph
-                        .data
-                        .bbox()
-                        .map(|bbox| bbox.y_max as i32 - bbox.y_min as i32);
+            let side_bearing =
+                vertical_origin - glyph.data.bbox().map(|bbox| bbox.y_max).unwrap_or_default();
+            let bounds_advance = glyph
+                .data
+                .bbox()
+                .map(|bbox| bbox.y_max as i32 - bbox.y_min as i32);
 
-                    builder.update(advance, side_bearing, bounds_advance);
-                    builder
-                });
+            builder.update(advance, side_bearing, bounds_advance);
+        }
 
         let metrics = builder.build();
 

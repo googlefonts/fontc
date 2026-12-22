@@ -661,7 +661,10 @@ fn validate_composite_consistency(glyph: &Glyph) -> Result<(), BadGlyph> {
             BadGlyphKind::InconsistentVariableComponents(detail),
         )
     };
-    let default = &glyph.default_instance().components;
+    let default = &glyph
+        .default_instance()
+        .ok_or_else(|| BadGlyph::new(glyph.name.clone(), BadGlyphKind::NoDefaultLocation))?
+        .components;
     let mut locations: Vec<_> = glyph.sources().keys().collect();
     locations.sort();
     for loc in locations {
@@ -713,7 +716,10 @@ fn validate_composite_consistency(glyph: &Glyph) -> Result<(), BadGlyph> {
 /// rotations of 45 and 135 degrees decompose to scale 1 and -1, so the
 /// component collapses midway.
 fn validate_constant_affine_2x2(glyph: &Glyph) -> Result<(), BadGlyph> {
-    let default = &glyph.default_instance().components;
+    let default = &glyph
+        .default_instance()
+        .ok_or_else(|| BadGlyph::new(glyph.name.clone(), BadGlyphKind::NoDefaultLocation))?
+        .components;
     let mut locations: Vec<_> = glyph.sources().keys().collect();
     locations.sort();
     for loc in locations {
@@ -801,8 +807,8 @@ fn collect_variable_component_locations(
     let mut seen = HashSet::new();
     let mut todo: Vec<GlyphName> = glyph
         .default_instance()
-        .components
-        .iter()
+        .into_iter()
+        .flat_map(|inst| inst.components.iter())
         .filter(|c| c.is_variable())
         .map(|c| c.base.clone())
         .collect();
@@ -817,8 +823,8 @@ fn collect_variable_component_locations(
         todo.extend(
             referenced
                 .default_instance()
-                .components
-                .iter()
+                .into_iter()
+                .flat_map(|inst| inst.components.iter())
                 .map(|c| c.base.clone()),
         );
     }
@@ -1014,7 +1020,7 @@ fn instantiate_instance(
         .deltas_with_rounding(&point_seqs, RoundingBehaviour::None)
         .map_err(|e| BadGlyph::new(&glyph.name, e))?;
     let points = model.interpolate_from_deltas(loc, &deltas);
-    Ok(interpolation_template(glyph).new_with_interpolated_values(&points))
+    Ok(interpolation_template(glyph)?.new_with_interpolated_values(&points))
 }
 
 /// The default instance, with a decomposed transform field set if any source
@@ -1024,8 +1030,11 @@ fn instantiate_instance(
 /// the template, which would drop the interpolated value of a field another
 /// source sets. The VARC table stores such a field too, with the identity for
 /// sources that do not set it.
-fn interpolation_template(glyph: &Glyph) -> GlyphInstance {
-    let mut template = glyph.default_instance().clone();
+fn interpolation_template(glyph: &Glyph) -> Result<GlyphInstance, BadGlyph> {
+    let mut template = glyph
+        .default_instance()
+        .ok_or_else(|| BadGlyph::new(&glyph.name, BadGlyphKind::NoDefaultLocation))?
+        .clone();
     for (idx, component) in template.components.iter_mut().enumerate() {
         let ComponentTransform::Decomposed(t) = &mut component.transform else {
             continue;
@@ -1047,7 +1056,7 @@ fn interpolation_template(glyph: &Glyph) -> GlyphInstance {
             t.center_y = t.center_y.or(other.center_y);
         }
     }
-    template
+    Ok(template)
 }
 
 fn variation_model_for_glyph<'a>(
@@ -1108,13 +1117,21 @@ fn move_contours_to_new_component(
 /// See <https://github.com/googlefonts/ufo2ft/blob/main/Lib/ufo2ft/filters/flattenComponents.py>
 fn flatten_glyph(context: &Context, glyph: &Glyph) -> Result<(), BadGlyph> {
     // Guard: nothing to see here folks
-    if glyph.default_instance().components.is_empty() {
+    let Some(default_inst) = glyph.default_instance() else {
+        // UNREACHABLE: IR glyphs are always constructed with an instance at default_location.
+        log::error!(
+            "glyph '{}' has no default instance; skipping flatten",
+            glyph.name
+        );
+        return Ok(());
+    };
+    if default_inst.components.is_empty() {
         return Ok(());
     }
     log::trace!(
         "Flattening {} (components: {:?})",
         glyph.name,
-        glyph.default_instance().components
+        default_inst.components
     );
     let mut glyph = glyph.clone();
     for (loc, inst) in glyph.sources_mut() {
@@ -1167,7 +1184,9 @@ fn decompose_components(
     for glyph_name in context.preliminary_glyph_order.get().names() {
         let glyph = context.get_glyph(glyph_name.clone());
         if glyph.emit_to_binary
-            && !glyph.default_instance().components.is_empty()
+            && glyph
+                .default_instance()
+                .is_some_and(|inst| !inst.components.is_empty())
             && !varc_glyphs.contains(glyph_name)
             && (decompose_all || scope.is_some_and(|scope| scope.contains(glyph_name)))
         {
@@ -1443,9 +1462,11 @@ impl Work<Context, WorkId, Error> for GlyphOrderWork {
             if varc_glyphs.contains(glyph_name) {
                 continue;
             }
-            for component in glyph.default_instance().components.iter() {
-                if !new_glyph_order.contains(&component.base) {
-                    convert_components_to_contours(context, &glyph)?;
+            if let Some(default_inst) = glyph.default_instance() {
+                for component in default_inst.components.iter() {
+                    if !new_glyph_order.contains(&component.base) {
+                        convert_components_to_contours(context, &glyph)?;
+                    }
                 }
             }
         }
@@ -2232,6 +2253,7 @@ mod tests {
             vec!["M11,26 L12,26 L12,27 Z"],
             simple
                 .default_instance()
+                .unwrap()
                 .contours
                 .iter()
                 .map(|b| b.to_svg())
@@ -2313,6 +2335,7 @@ mod tests {
             context
                 .get_glyph("parent")
                 .default_instance()
+                .unwrap()
                 .contours
                 .iter()
                 .map(|b| b.to_svg())
@@ -2569,6 +2592,7 @@ mod tests {
             vec!["M1,1 L2,1 L2,2 Z"],
             simple
                 .default_instance()
+                .unwrap()
                 .contours
                 .iter()
                 .map(|b| b.to_svg())
@@ -2599,7 +2623,7 @@ mod tests {
         let simple = context.get_glyph("g");
         assert_simple(&simple);
         assert_eq!(1, simple.sources().len());
-        let inst = simple.default_instance();
+        let inst = simple.default_instance().unwrap();
 
         assert_eq!(
             vec![
@@ -3124,6 +3148,7 @@ mod tests {
         let a = context.get_glyph("a");
         let bases: Vec<_> = a
             .default_instance()
+            .unwrap()
             .components
             .iter()
             .map(|c| c.base.as_str())
@@ -3142,8 +3167,8 @@ mod tests {
         prune_missing_components(&context);
 
         let a = context.get_glyph("a");
-        assert!(a.default_instance().components.is_empty());
-        assert!(a.default_instance().contours.is_empty());
+        assert!(a.default_instance().unwrap().components.is_empty());
+        assert!(a.default_instance().unwrap().contours.is_empty());
     }
 
     #[test]
@@ -3169,7 +3194,7 @@ mod tests {
         prune_missing_components(&context);
 
         let g = context.get_glyph("g");
-        let vcs = &g.default_instance().components;
+        let vcs = &g.default_instance().unwrap().components;
         assert_eq!(1, vcs.len());
         assert_eq!("a", vcs[0].base.as_str());
     }
@@ -3259,8 +3284,11 @@ mod tests {
         // `b` draws its contours through its VARC record. Flattening `a` would
         // inline `b`'s components and lose them.
         let a = context.get_glyph("a");
-        assert_eq!(1, a.default_instance().components.len());
-        assert_eq!("b", a.default_instance().components[0].base.as_str());
+        assert_eq!(1, a.default_instance().unwrap().components.len());
+        assert_eq!(
+            "b",
+            a.default_instance().unwrap().components[0].base.as_str()
+        );
     }
 
     #[test]
@@ -3454,7 +3482,7 @@ mod tests {
 
         let b = context.get_glyph("b");
 
-        let instance = b.default_instance();
+        let instance = b.default_instance().unwrap();
         assert!(instance.components.is_empty());
 
         assert_eq!(instance.contours.len(), 1);
@@ -3492,7 +3520,7 @@ mod tests {
         flatten_all_non_export_components(&context).unwrap();
 
         let c = context.get_glyph("c");
-        let instance = c.default_instance();
+        let instance = c.default_instance().unwrap();
         assert!(instance.components.is_empty());
         // a's square through b's variable component (20, 20) and c's (9, -7).
         assert_eq!(instance.contours.len(), 1);
@@ -3629,7 +3657,7 @@ mod tests {
         flatten_all_non_export_components(&context).unwrap();
         let c = context.get_glyph("c");
 
-        let instance = c.default_instance();
+        let instance = c.default_instance().unwrap();
         assert!(instance.contours.is_empty());
         assert_eq!(instance.components.len(), 1);
 
@@ -3655,7 +3683,7 @@ mod tests {
 
         let b = context.get_glyph("b");
 
-        let instance = b.default_instance();
+        let instance = b.default_instance().unwrap();
         assert!(instance.components.is_empty());
 
         assert_eq!(instance.contours.len(), 1);

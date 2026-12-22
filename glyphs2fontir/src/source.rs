@@ -1168,7 +1168,7 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         .map_err(Error::VariationModelError)?;
         if let Some(stat_axes) = stat_axes {
             // glyphsLib's fixed elided fallback name
-            static_metadata.set_stat(stat_axes, Some("Regular".to_string()));
+            static_metadata.set_stat(stat_axes, Some("Regular".to_string()))?;
         }
         static_metadata.variations = variations;
         populate_misc_metadata(
@@ -2328,7 +2328,14 @@ fn update_bracket_glyph_components(
     if !glyph.name.as_str().contains("BRACKET") {
         return;
     }
-    let instance = glyph.default_instance();
+    let Some(instance) = glyph.default_instance() else {
+        // UNREACHABLE: IR glyphs are always constructed with an instance at default_location.
+        log::error!(
+            "glyph '{}' has no default instance; skipping bracket component update",
+            glyph.name
+        );
+        return;
+    };
     let comp_map = instance
         .components
         .iter()
@@ -4423,7 +4430,7 @@ mod tests {
 
     fn unique_value(metrics: &GlobalMetrics, metric: GlobalMetric) -> f64 {
         // Assert that there is no variation, outside of the default being defined.
-        let deltas = metrics.deltas(metric);
+        let deltas = metrics.deltas(metric).unwrap();
         let [(region, _)] = deltas.as_slice() else {
             panic!("Too many {metric:?} deltas: {deltas:?}")
         };
@@ -4733,7 +4740,7 @@ unitsPerEm = 1000;
         build_glyphs(&source, &context).unwrap();
         let glyph = context.get_glyph("descender-cy");
         // this is a spacing-combining mark, so we shouldn't zero it's width
-        assert!(glyph.default_instance().width != 0.0);
+        assert!(glyph.default_instance().unwrap().width != 0.0);
     }
 
     fn make_glyph_order<'a>(raw: impl IntoIterator<Item = &'a str>) -> GlyphOrder {
@@ -4820,6 +4827,7 @@ unitsPerEm = 1000;
     fn get_components(glyph: &Glyph) -> Vec<&str> {
         glyph
             .default_instance()
+            .unwrap()
             .components
             .iter()
             .map(|c| c.base.as_str())
@@ -4866,7 +4874,7 @@ unitsPerEm = 1000;
             peso_anchors
                 .anchors
                 .iter()
-                .all(|a| (a.default_pos().x as u32).is_multiple_of(2))
+                .all(|a| (a.default_pos().unwrap().x as u32).is_multiple_of(2))
         );
 
         // bracket anchor x positions are odd numbers
@@ -4875,7 +4883,7 @@ unitsPerEm = 1000;
             peso_bracket_anchors
                 .anchors
                 .iter()
-                .all(|a| a.default_pos().x as u32 % 2 == 1)
+                .all(|a| a.default_pos().unwrap().x as u32 % 2 == 1)
         );
     }
 
@@ -5015,17 +5023,37 @@ unitsPerEm = 1000;
 
         let estroke_bracket1 = context.get_glyph("estroke.BRACKET.varAlt01");
         // the manual bracket glyph only has a single contour
-        assert_eq!(estroke_bracket1.default_instance().components.len(), 0);
-        assert_eq!(estroke_bracket1.default_instance().contours.len(), 1);
+        assert_eq!(
+            estroke_bracket1
+                .default_instance()
+                .unwrap()
+                .components
+                .len(),
+            0
+        );
+        assert_eq!(
+            estroke_bracket1.default_instance().unwrap().contours.len(),
+            1
+        );
 
         let estroke_bracket2 = context.get_glyph("estroke.BRACKET.varAlt02");
         // but the one that is generated because of the component's bracket layer
         // has a component as well as a contour
-        assert_eq!(estroke_bracket2.default_instance().components.len(), 1);
-        assert_eq!(estroke_bracket2.default_instance().contours.len(), 1);
+        assert_eq!(
+            estroke_bracket2
+                .default_instance()
+                .unwrap()
+                .components
+                .len(),
+            1
+        );
+        assert_eq!(
+            estroke_bracket2.default_instance().unwrap().contours.len(),
+            1
+        );
 
         assert_eq!(
-            estroke_bracket2.default_instance().components[0]
+            estroke_bracket2.default_instance().unwrap().components[0]
                 .base
                 .as_str(),
             "e.BRACKET.varAlt01"
@@ -6543,7 +6571,7 @@ unitsPerEm = 1000;
 
         // one anchor is enough; they all take the same code path
         let top = anchor_pos("top");
-        assert_eq!(top.default_pos(), (266.0, 548.0).into());
+        assert_eq!(top.default_pos(), Some((266.0, 548.0).into()));
         assert_eq!(
             *top.positions.get(other_loc).unwrap(),
             (287.0, 559.0).into()

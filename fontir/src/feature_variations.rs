@@ -8,7 +8,7 @@ use std::{
     ops::{BitOr, BitOrAssign},
 };
 
-use crate::ir::StaticMetadata;
+use crate::{error::Error, ir::StaticMetadata};
 use fontdrasil::{coords::NormalizedCoord, types::GlyphName};
 use indexmap::IndexMap;
 use smallvec::SmallVec;
@@ -45,27 +45,28 @@ impl NBox {
         self.0.insert(axis, (min, max));
     }
 
-    pub fn to_condition_set(&self, static_meta: &StaticMetadata) -> ConditionSet {
-        let conditions = self
-            .0
-            .iter()
-            .filter_map(|(tag, (min, max))| {
-                let axis_index = static_meta
-                    .axes
-                    .iter()
-                    .position(|a| a.tag == *tag)
-                    .expect("should be checked before now");
-                let axis = static_meta.axes.iter().nth(axis_index).unwrap();
-                let min = min.to_f2dot14();
-                let max = max.to_f2dot14();
-                let axis_min = axis.min.to_normalized(&axis.converter).to_f2dot14();
-                let axis_max = axis.max.to_normalized(&axis.converter).to_f2dot14();
+    pub fn to_condition_set(&self, static_meta: &StaticMetadata) -> Result<ConditionSet, Error> {
+        let mut conditions = Vec::new();
+        for (tag, (min, max)) in &self.0 {
+            let (axis_index, axis) = static_meta
+                .axes
+                .iter()
+                .enumerate()
+                .find(|(_, a)| a.tag == *tag)
+                .ok_or_else(|| Error::UnknownEntry("axis", tag.to_string()))?;
+            let min = min.to_f2dot14();
+            let max = max.to_f2dot14();
+            let axis_min = axis.min.to_normalized(&axis.converter).to_f2dot14();
+            let axis_max = axis.max.to_normalized(&axis.converter).to_f2dot14();
 
-                ((min, max) != (axis_min, axis_max))
-                    .then(|| ConditionFormat1::new(axis_index.try_into().unwrap(), min, max).into())
-            })
-            .collect();
-        ConditionSet::new(conditions)
+            if (min, max) != (axis_min, axis_max) {
+                let axis_index = u16::try_from(axis_index).map_err(|_| {
+                    Error::InvalidEntry("axis", format!("axis index {axis_index} overflows u16"))
+                })?;
+                conditions.push(ConditionFormat1::new(axis_index, min, max).into());
+            }
+        }
+        Ok(ConditionSet::new(conditions))
     }
 
     /// Remove any axes that have default values.
@@ -671,5 +672,34 @@ mod tests {
         let one = Rank::new(1);
         assert_ne!(more_zeros.0, less_zeros.0);
         assert_eq!(&more_zeros | &one, &less_zeros | &one);
+    }
+
+    #[test]
+    fn to_condition_set_returns_err_for_unknown_axis() {
+        let static_meta = StaticMetadata::new(
+            1000,
+            Default::default(),
+            Vec::new(),
+            Vec::new(),
+            Default::default(),
+            None,
+            0.0,
+            None,
+            false,
+        )
+        .unwrap();
+        let mut nbox = NBox::default();
+        nbox.insert(
+            Tag::new(b"wght"),
+            Some(NormalizedCoord::new(0.0)),
+            Some(NormalizedCoord::new(1.0)),
+        );
+
+        let result = nbox.to_condition_set(&static_meta);
+
+        assert!(matches!(
+            result,
+            Err(Error::UnknownEntry("axis", ref tag)) if tag == "wght"
+        ));
     }
 }

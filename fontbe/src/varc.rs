@@ -23,7 +23,7 @@ use write_fonts::{
 };
 
 use crate::{
-    error::Error,
+    error::{Error, GlyphProblem},
     orchestration::{AnyWorkId, BeWork, Context, WorkId},
 };
 
@@ -389,7 +389,9 @@ impl Work<Context, AnyWorkId, Error> for VarcWork {
             if glyph.lowering() != ir::GlyphLowering::Varc {
                 continue;
             }
-            let default_instance = glyph.default_instance();
+            let default_instance = glyph
+                .default_instance()
+                .ok_or_else(|| Error::GlyphError(name.clone(), GlyphProblem::MissingDefault))?;
             debug_assert!(
                 glyph
                     .sources()
