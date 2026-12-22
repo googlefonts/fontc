@@ -718,6 +718,15 @@ pub fn selection_flags(
     flags
 }
 
+fn head_flags_from_bit_indices(bit_indices: &[i64]) -> head::Flags {
+    head::Flags::from_bits_truncate(
+        bit_indices
+            .iter()
+            .filter_map(|bit| u32::try_from(*bit).ok().and_then(|s| 1u16.checked_shl(s)))
+            .fold(0u16, |acc, mask| acc | mask),
+    )
+}
+
 /// Populate [`MiscMetadata`] fields from a Glyphs `font`, `default_master`,
 /// optional static `export` instance, and precomputed `selection_flags`.
 ///
@@ -781,12 +790,7 @@ pub fn populate_misc_metadata(
     }
 
     if let Some(bit_indices) = &font.custom_parameters.head_flags {
-        misc.head_flags = head::Flags::from_bits_truncate(
-            bit_indices
-                .iter()
-                .map(|i| 1 << i)
-                .fold(0u16, |acc, e| acc | e),
-        );
+        misc.head_flags = head_flags_from_bit_indices(bit_indices);
     }
 
     misc.created = font
@@ -856,9 +860,7 @@ pub fn populate_misc_metadata(
             misc.lowest_rec_ppm = ppem as _;
         }
         if let Some(bits) = &cp.head_flags {
-            misc.head_flags = head::Flags::from_bits_truncate(
-                bits.iter().fold(0u16, |flags, bit| flags | (1 << bit)),
-            );
+            misc.head_flags = head_flags_from_bit_indices(bits);
         }
         if let Some(vendor) = cp.vendor_id.as_deref().or(font.vendor_id()) {
             misc.vendor_id = if vendor.trim().is_empty() {
@@ -6685,6 +6687,70 @@ unitsPerEm = 1000;
             component.affine(),
             expected,
             "component transform must be shift * transform (left-multiply), not the reverse"
+        );
+    }
+
+    #[test]
+    fn head_flags_ignores_out_of_range_bit_indices() {
+        let data = r#"{
+.appVersion = "3260";
+.formatVersion = 3;
+customParameters = (
+{
+name = openTypeHeadFlags;
+value = (-1, 0, 1, 16, 64);
+}
+);
+familyName = Example;
+fontMaster = ({ id = m01; name = Regular; });
+instances = (
+{
+name = Regular;
+customParameters = (
+{
+name = openTypeHeadFlags;
+value = (-5, 3, 16, 100);
+}
+);
+},
+{
+name = Bold;
+customParameters = (
+{
+name = openTypeHeadFlags;
+value = (-1, 16, 32);
+}
+);
+}
+);
+unitsPerEm = 1000;
+}"#;
+
+        // Variable / font-level path (no static export override)
+        let source = GlyphsIrSource::new_from_memory(data, None).unwrap();
+        let context = Context::new_root(Flags::default());
+        let meta = context.create_static_metadata(&source);
+        assert_eq!(
+            meta.misc.head_flags,
+            head::Flags::BASELINE_AT_Y_0 | head::Flags::LSB_AT_X_0
+        );
+
+        // Static export override path with mixed valid and out-of-range indices
+        let source = GlyphsIrSource::new_from_memory(data, Some("Example Regular")).unwrap();
+        let context = Context::new_root(Flags::default());
+        let meta = context.create_static_metadata(&source);
+        assert_eq!(meta.misc.head_flags, head::Flags::FORCE_INTEGER_PPEM);
+
+        // Static export override path with only out-of-range indices
+        let source = GlyphsIrSource::new_from_memory(data, Some("Example Bold")).unwrap();
+        let context = Context::new_root(Flags::default());
+        let meta = context.create_static_metadata(&source);
+        assert_eq!(meta.misc.head_flags, head::Flags::empty());
+
+        // Extreme i64 bounds never panic or wrap
+        assert_eq!(
+            head_flags_from_bit_indices(&[i64::MIN, -1, 0, 16, 64, i64::MAX]),
+            head::Flags::BASELINE_AT_Y_0
         );
     }
 }
