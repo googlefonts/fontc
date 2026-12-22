@@ -26,6 +26,14 @@ impl PiecewiseLinearMap {
     pub fn new(
         mut mappings: Vec<(OrderedFloat<f64>, OrderedFloat<f64>)>,
     ) -> Result<PiecewiseLinearMap, Error> {
+        for &(from, to) in &mappings {
+            if !from.is_finite() {
+                return Err(Error::NonFiniteMapValue(from.into_inner()));
+            }
+            if !to.is_finite() {
+                return Err(Error::NonFiniteMapValue(to.into_inner()));
+            }
+        }
         mappings.sort();
         mappings.dedup();
         // sorting grouped equal 'from' values, and any that outlived the dedup disagree on 'to'
@@ -106,10 +114,16 @@ impl PiecewiseLinearMap {
                 // This value is between two known values and we must lerp
                 let from_lhs = self.from[idx - 1].into_inner();
                 let from_rhs = self.from[idx].into_inner();
+                let span = from_rhs - from_lhs;
+                let t = if span.is_finite() {
+                    (value - from_lhs) / span
+                } else {
+                    (value * 0.5 - from_lhs * 0.5) / (from_rhs * 0.5 - from_lhs * 0.5)
+                };
                 lerp(
                     self.to[idx - 1].into_inner(),
                     self.to[idx].into_inner(),
-                    (value - from_lhs) / (from_rhs - from_lhs),
+                    t,
                 )
                 .into()
             }
@@ -118,7 +132,7 @@ impl PiecewiseLinearMap {
 }
 
 fn lerp(a: f64, b: f64, t: f64) -> f64 {
-    assert!((0_f64..=1_f64).contains(&t));
+    debug_assert!((0_f64..=1_f64).contains(&t));
     a + t * (b - a)
 }
 
@@ -270,5 +284,30 @@ mod tests {
 
         let map_from = plm.reverse().map(map_to);
         assert_eq!(Fixed::from_f64(map_from.0), Fixed::from_f64(200.0));
+    }
+
+    #[test]
+    fn non_finite_mapping_is_rejected() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err_from = PiecewiseLinearMap::new(vec![(OrderedFloat(bad), OrderedFloat(0.0))]);
+            assert!(matches!(err_from, Err(Error::NonFiniteMapValue(_))));
+            let err_to = PiecewiseLinearMap::new(vec![(OrderedFloat(0.0), OrderedFloat(bad))]);
+            assert!(matches!(err_to, Err(Error::NonFiniteMapValue(_))));
+        }
+    }
+
+    #[test]
+    fn map_rescales_extreme_finite_bounds() {
+        let plm = PiecewiseLinearMap::new(vec![
+            (OrderedFloat(-1e308), OrderedFloat(0.0)),
+            (OrderedFloat(1e308), OrderedFloat(100.0)),
+        ])
+        .unwrap();
+        // (value - from_lhs) and (from_rhs - from_lhs) both overflow to inf without rescaling
+        let result = plm.map(OrderedFloat(0.9e308)).0;
+        assert!(
+            (result - 95.0).abs() < 1e-10,
+            "expected 95.0, got {result}"
+        );
     }
 }

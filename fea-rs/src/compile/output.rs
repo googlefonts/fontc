@@ -231,11 +231,16 @@ impl PendingCompilation {
         }
 
         let mut name_builder = self.tables.name.clone();
-        let stat = self
-            .tables
-            .stat
-            .as_ref()
-            .map(|raw| raw.build(&mut name_builder));
+        let stat = match self.tables.stat.as_ref() {
+            Some(raw) => match raw.build(&mut name_builder) {
+                Ok(stat) => Some(stat),
+                Err(diag) => {
+                    self.errors.push(diag);
+                    return Err(self.errors.clone());
+                }
+            },
+            None => None,
+        };
 
         // the var store builder is required so that variable metrics/anchors
         // in the GPOS table can be collected into an ItemVariationStore

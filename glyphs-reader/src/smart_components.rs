@@ -39,6 +39,17 @@ pub enum BadSmartComponent {
     AxisUndefinedForDefaultLayer(SmolStr),
     #[error("No layers exist with associated id '{0}'")]
     NoLayer(String),
+    #[error("Smart component has {0} axes; only 100 axes (ax00..ax99) are supported")]
+    TooManyAxes(usize),
+    #[error("Invalid smart component axis range for '{axis}': ({min}, {default}, {max})")]
+    InvalidAxisRange {
+        axis: SmolStr,
+        min: i64,
+        default: i64,
+        max: i64,
+    },
+    #[error("Invalid smart component value {value} for axis '{axis}'")]
+    InvalidAxisValue { axis: SmolStr, value: f64 },
 }
 
 /// Keep a smart component as a plain reference to its glyph.
@@ -86,7 +97,7 @@ pub(crate) fn instantiate_for_layer(
         return Ok(regular_component(component));
     }
 
-    let (axis_order, name_to_tag_map) = axes_for_glyph(ref_glyph);
+    let (axis_order, name_to_tag_map) = axes_for_glyph(ref_glyph)?;
 
     // these are the layers of the glyph that have the same associated master
     // as the layer that we are instantiating for.
@@ -162,12 +173,12 @@ pub(crate) fn instantiate_for_layer(
                 .get(*name)
                 .copied()
                 .unwrap_or(default as f64);
-            (
+            Ok((
                 *name_to_tag_map.get(*name).unwrap(),
-                normalize_value_with_extrapolation(value, (min, default, max)),
-            )
+                normalize_value_with_extrapolation(name, value, (min, default, max))?,
+            ))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
 
     log::debug!(
         "instantiating component '{}' at {location:?}",
@@ -236,21 +247,22 @@ fn validate_relevant_layers(layers: &[&Layer]) -> Result<(), BadSmartComponent> 
 
 // component parts just have names, not tags, but VariationModel needs tags;
 // we give them tags like `ax01`, `ax02`.. etc
-fn axes_for_glyph(glyph: &Glyph) -> (Vec<Tag>, BTreeMap<SmolStr, Tag>) {
+fn axes_for_glyph(
+    glyph: &Glyph,
+) -> Result<(Vec<Tag>, BTreeMap<SmolStr, Tag>), BadSmartComponent> {
     let name_to_tag_map: BTreeMap<_, _> = glyph
         .smart_component_axes
         .keys()
         .enumerate()
         .map(|(i, name)| {
-            (
-                name.clone(),
-                Tag::from_str(&format!("ax{i:02}")).expect("only 99 axes supported!"),
-            )
+            let tag = Tag::from_str(&format!("ax{i:02}"))
+                .map_err(|_| BadSmartComponent::TooManyAxes(glyph.smart_component_axes.len()))?;
+            Ok((name.clone(), tag))
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     let axis_order = name_to_tag_map.values().copied().collect();
 
-    (axis_order, name_to_tag_map)
+    Ok((axis_order, name_to_tag_map))
 }
 
 fn shapes_with_new_points(layer: &Layer, points: &[Vec2]) -> Vec<Shape> {
@@ -345,22 +357,37 @@ fn interpolate_anchors(
 }
 
 //https://github.com/fonttools/fonttools/blob/03a3c8ed9e/Lib/fontTools/varLib/models.py#L47
-fn normalize_value_with_extrapolation(val: f64, tuple: (i64, i64, i64)) -> NormalizedCoord {
+fn normalize_value_with_extrapolation(
+    axis: &SmolStr,
+    val: f64,
+    tuple: (i64, i64, i64),
+) -> Result<NormalizedCoord, BadSmartComponent> {
     let (lower, default, upper) = tuple;
+    if !(lower <= default && default <= upper) {
+        return Err(BadSmartComponent::InvalidAxisRange {
+            axis: axis.clone(),
+            min: lower,
+            default,
+            max: upper,
+        });
+    }
+    if !val.is_finite() {
+        return Err(BadSmartComponent::InvalidAxisValue {
+            axis: axis.clone(),
+            value: val,
+        });
+    }
     let (lower, default, upper) = (lower as f64, default as f64, upper as f64);
-    assert!(lower <= default);
-    assert!(default <= upper);
     if val == default || lower == upper {
-        return NormalizedCoord::default();
+        return Ok(NormalizedCoord::default());
     }
 
     let val = if (val < default && lower != default) || (val > default && upper == default) {
         (val - default) / (default - lower)
     } else {
-        assert!((val > default && upper != default) || (val < default && lower == default));
         (val - default) / (upper - default)
     };
-    NormalizedCoord::new(val)
+    Ok(NormalizedCoord::new(val))
 }
 
 impl Shape {
@@ -1057,6 +1084,33 @@ mod tests {
         assert!(matches!(
             instantiate_for_layer("m02", &caller, &part),
             Err(BadSmartComponent::NoLayer(_))
+        ));
+    }
+
+    #[test]
+    fn axes_for_glyph_rejects_more_than_100_axes() {
+        let mut glyph = Glyph::default();
+        for i in 0..101 {
+            glyph
+                .smart_component_axes
+                .insert(SmolStr::from(format!("axis{i}")), 0..=100);
+        }
+        assert!(matches!(
+            axes_for_glyph(&glyph),
+            Err(BadSmartComponent::TooManyAxes(101))
+        ));
+    }
+
+    #[test]
+    fn normalize_value_rejects_inverted_range_and_nan() {
+        let axis = SmolStr::new("Width");
+        assert!(matches!(
+            normalize_value_with_extrapolation(&axis, 50.0, (100, 100, 0)),
+            Err(BadSmartComponent::InvalidAxisRange { .. })
+        ));
+        assert!(matches!(
+            normalize_value_with_extrapolation(&axis, f64::NAN, (0, 0, 100)),
+            Err(BadSmartComponent::InvalidAxisValue { .. })
         ));
     }
 }

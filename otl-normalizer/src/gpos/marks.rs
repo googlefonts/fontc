@@ -277,7 +277,7 @@ fn append_mark_mark_rules(
     let cov_ix_to_mark_gid: HashMap<_, _> = subtable.mark1_coverage()?.iter().enumerate().collect();
 
     for (base_ix, base_glyph) in subtable.mark2_coverage()?.iter().enumerate() {
-        let base_record = base_records.get(base_ix).unwrap();
+        let base_record = base_records.get(base_ix)?;
         for (base_anchor_ix, base_anchor) in base_record
             .mark2_anchors(base_array.offset_data())
             .iter()

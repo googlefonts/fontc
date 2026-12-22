@@ -202,10 +202,11 @@ impl<'a> Outline<'a> {
 
     fn contours(&self) -> impl Iterator<Item = Vec<Point>> + '_ {
         let mut start = 0;
-        self.ends.iter().map(move |end| {
-            let contour = normalize_contour(&self.points[start..*end + 1]);
-            start = *end + 1;
-            contour
+        self.ends.iter().filter_map(move |end| {
+            let end = end.checked_add(1)?;
+            let slice = self.points.get(start..end)?;
+            start = end;
+            Some(normalize_contour(slice))
         })
     }
 
@@ -231,6 +232,17 @@ fn read_simple(glyph: &SimpleGlyph) -> Result<(Vec<Point>, Vec<usize>), ReadErro
         .iter()
         .map(|end| end.get() as usize)
         .collect();
+    let mut prev_end: Option<usize> = None;
+    for &end in &ends {
+        if let Some(prev) = prev_end
+            && end <= prev
+        {
+            return Err(ReadError::MalformedData(
+                "end_pts_of_contours must be strictly increasing",
+            ));
+        }
+        prev_end = Some(end);
+    }
     let n = ends.last().map(|end| end + 1).unwrap_or(0);
     let mut flags = Vec::with_capacity(n);
     let mut data = glyph.glyph_data().iter();
@@ -299,14 +311,17 @@ fn normalize_contour(points: &[Point]) -> Vec<Point> {
         return points.to_vec();
     }
     let dist = |p: &Point| (p.x as i64).pow(2) + (p.y as i64).pow(2);
-    let (closest, _) = points
-        .iter()
-        .enumerate()
-        .fold(None, |best: Option<(usize, i64)>, (i, p)| match best {
-            Some((_, d)) if d <= dist(p) => best,
-            _ => Some((i, dist(p))),
-        })
-        .unwrap();
+    let Some((closest, _)) =
+        points
+            .iter()
+            .enumerate()
+            .fold(None, |best: Option<(usize, i64)>, (i, p)| match best {
+                Some((_, d)) if d <= dist(p) => best,
+                _ => Some((i, dist(p))),
+            })
+    else {
+        return Vec::new();
+    };
     let mut rotated = points[closest..].to_vec();
     rotated.extend_from_slice(&points[..closest]);
     rotated

@@ -303,7 +303,7 @@ fn apply_unicode_range(
     os2: &mut Os2,
     assigned_bits: Option<HashSet<u32>>,
     codepoints: &HashSet<u32>,
-) {
+) -> Result<(), Error> {
     let bits = assigned_bits.unwrap_or_else(|| {
         let mut bits = HashSet::new();
         for codepoint in codepoints {
@@ -315,14 +315,20 @@ fn apply_unicode_range(
     let mut unicode_range = [0u32; 4];
     for bit in bits {
         let idx = bit / 32;
-        let bit = bit - idx * 32;
-        assert!(bit <= 32, "{bit}");
-        unicode_range[idx as usize] |= 1 << bit;
+        let bit_in_word = bit - idx * 32;
+        let word = unicode_range
+            .get_mut(idx as usize)
+            .ok_or_else(|| Error::OutOfBounds {
+                what: "OS/2 unicode range bit".to_string(),
+                value: bit.to_string(),
+            })?;
+        *word |= 1 << bit_in_word;
     }
     os2.ul_unicode_range_1 = unicode_range[0];
     os2.ul_unicode_range_2 = unicode_range[1];
     os2.ul_unicode_range_3 = unicode_range[2];
     os2.ul_unicode_range_4 = unicode_range[3];
+    Ok(())
 }
 
 /// Given a set of Unicode codepoints (integers), calculate the
@@ -463,17 +469,23 @@ fn apply_codepage_range(
     os2: &mut Os2,
     assigned_bits: Option<HashSet<u32>>,
     codepoints: &HashSet<u32>,
-) {
+) -> Result<(), Error> {
     let bits = assigned_bits.unwrap_or_else(|| codepage_range_bits(codepoints));
     let mut codepage_range = [0u32; 2];
     for bit in bits {
         let idx = bit / 32;
-        let bit = bit - idx * 32;
-        assert!(bit <= 32, "{bit}");
-        codepage_range[idx as usize] |= 1 << bit;
+        let bit_in_word = bit - idx * 32;
+        let word = codepage_range
+            .get_mut(idx as usize)
+            .ok_or_else(|| Error::OutOfBounds {
+                what: "OS/2 codepage range bit".to_string(),
+                value: bit.to_string(),
+            })?;
+        *word |= 1 << bit_in_word;
     }
     os2.ul_code_page_range_1 = Some(codepage_range[0]);
     os2.ul_code_page_range_2 = Some(codepage_range[1]);
+    Ok(())
 }
 
 fn apply_min_max_char_index(os2: &mut Os2, codepoints: &HashSet<u32>) {
@@ -583,12 +595,12 @@ impl Work<Context, AnyWorkId, Error> for Os2Work {
             &mut os2,
             static_metadata.misc.unicode_range_bits.clone(),
             &codepoints,
-        );
+        )?;
         apply_codepage_range(
             &mut os2,
             static_metadata.misc.codepage_range_bits.clone(),
             &codepoints,
-        );
+        )?;
         apply_min_max_char_index(&mut os2, &codepoints);
 
         apply_max_context(&mut os2, context);
@@ -836,5 +848,19 @@ mod tests {
         assert_eq!(0, os2.s_typo_line_gap);
         // Unset fields preserved
         assert_eq!(1000, os2.us_win_ascent);
+    }
+
+    #[test]
+    fn out_of_bounds_range_bits_return_error() {
+        let mut os2 = Os2::default();
+        let codepoints = HashSet::new();
+        assert!(matches!(
+            apply_unicode_range(&mut os2, Some(HashSet::from([128])), &codepoints),
+            Err(Error::OutOfBounds { .. })
+        ));
+        assert!(matches!(
+            apply_codepage_range(&mut os2, Some(HashSet::from([64])), &codepoints),
+            Err(Error::OutOfBounds { .. })
+        ));
     }
 }

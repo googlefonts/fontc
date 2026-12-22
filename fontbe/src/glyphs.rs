@@ -225,7 +225,7 @@ fn point_seqs_for_simple_glyph(
     instances: HashMap<NormalizedLocation, SimpleGlyph>,
     global_metrics: &GlobalMetrics,
     build_vertical: bool,
-) -> HashMap<NormalizedLocation, Vec<Point>> {
+) -> Result<HashMap<NormalizedLocation, Vec<Point>>, Error> {
     instances
         .into_iter()
         .map(|(loc, glyph)| {
@@ -236,12 +236,15 @@ fn point_seqs_for_simple_glyph(
                 .map(|cp| Point::new(cp.x as f64, cp.y as f64))
                 .collect();
 
-            let instance = &ir_glyph.sources()[&loc];
+            let instance = ir_glyph
+                .sources()
+                .get(&loc)
+                .ok_or_else(|| Error::GlyphError(ir_glyph.name.clone(), GlyphProblem::MissingDefault))?;
             let metrics = global_metrics.at(&loc);
 
             instance.add_phantom_points(&metrics, build_vertical, &mut points);
 
-            (loc, points)
+            Ok((loc, points))
         })
         .collect()
 }
@@ -373,7 +376,7 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
         };
 
         // Hopefully in time https://github.com/harfbuzz/boring-expansion-spec means we can drop this
-        let mut glyph = cubics_to_quadratics(glyph, static_metadata.units_per_em);
+        let mut glyph = cubics_to_quadratics(glyph, static_metadata.units_per_em)?;
 
         if !context.flags.contains(Flags::KEEP_DIRECTION) {
             glyph.reverse_contour_direction();
@@ -433,7 +436,9 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
                 let mut num_points = 0;
                 let mut contour_ends = Vec::with_capacity(base_glyph.contours.len());
                 for contour in &base_glyph.contours {
-                    assert!(!contour.is_empty());
+                    if contour.is_empty() {
+                        continue;
+                    }
                     num_points += contour.len();
                     contour_ends.push(num_points - 1);
                 }
@@ -444,7 +449,7 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
                         instances,
                         &global_metrics,
                         static_metadata.build_vertical,
-                    ),
+                    )?,
                     contour_ends,
                 )
             }
@@ -494,13 +499,13 @@ impl Work<Context, AnyWorkId, Error> for GlyphWork {
     }
 }
 
-fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph {
+fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> Result<CheckedGlyph, Error> {
     let CheckedGlyph::Contour {
         name,
         paths: contours,
     } = glyph
     else {
-        return glyph; // nop for composite
+        return Ok(glyph); // nop for composite
     };
 
     trace!("Convert '{name}' to quadratic");
@@ -516,21 +521,25 @@ fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph 
         .collect();
     let mut new_contours = HashMap::<NormalizedLocation, BezPath>::new();
 
-    let mut subpath_start_pts: Vec<_> = loc_iters
-        .iter_mut()
-        .filter_map(|(loc, iter)| match iter.next() {
+    let mut subpath_start_pts = Vec::with_capacity(loc_iters.len());
+    for (loc, iter) in &mut loc_iters {
+        match iter.next() {
             Some(PathEl::MoveTo(p)) => {
                 new_contours.entry((*loc).clone()).or_default().move_to(p);
-                Some(p)
+                subpath_start_pts.push(p);
             }
             None => {
                 // keep the empty path for this location, but no start point
                 new_contours.entry((*loc).clone()).or_default();
-                None
             }
-            Some(other) => panic!("'{name}': illegal start of path: {other:?}"),
-        })
-        .collect();
+            Some(other) => {
+                return Err(Error::OutOfBounds {
+                    what: format!("'{name}': illegal start of path"),
+                    value: format!("{other:?}"),
+                });
+            }
+        }
+    }
     let mut prev_el_end_pts = subpath_start_pts.clone();
     loop {
         let elements: Vec<_> = loc_iters
@@ -544,32 +553,41 @@ fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph 
         // No work to be done if the segment isn't cubic
         if let PathEl::CurveTo(..) = elements[0] {
             if prev_el_end_pts.len() != elements.len() {
-                panic!("'{name}': not enough end points");
+                return Err(Error::GlyphError(
+                    name,
+                    GlyphProblem::InconsistentPathElements,
+                ));
             }
-            let cubics: Vec<_> = elements
-                .iter()
-                .zip(&prev_el_end_pts)
-                .map(|(el, p0)| match el {
-                    PathEl::CurveTo(p1, p2, p3) => CubicBez {
+            let mut cubics = Vec::with_capacity(elements.len());
+            for (el, p0) in elements.iter().zip(&prev_el_end_pts) {
+                match el {
+                    PathEl::CurveTo(p1, p2, p3) => cubics.push(CubicBez {
                         p0: *p0,
                         p1: *p1,
                         p2: *p2,
                         p3: *p3,
-                    },
-                    _ => unreachable!("'{name}': *must* all be cubic"),
-                })
-                .collect();
+                    }),
+                    _ => {
+                        return Err(Error::GlyphError(
+                            name,
+                            GlyphProblem::InconsistentPathElements,
+                        ));
+                    }
+                }
+            }
 
             // At long last, actually convert something to quadratic
             let Some(quad_splines) = cubics_to_quadratic_splines(&cubics, tolerance) else {
-                panic!("'{name}': unable to convert to quadratic {cubics:?}");
+                return Err(Error::OutOfBounds {
+                    what: format!("'{name}': unable to convert cubic spline to quadratic"),
+                    value: format!("{cubics:?}"),
+                });
             };
             if quad_splines.len() != loc_iters.len() {
-                panic!(
-                    "'{name}': needed {} splines, got {}",
-                    quad_splines.len(),
-                    loc_iters.len()
-                );
+                return Err(Error::GlyphError(
+                    name,
+                    GlyphProblem::InconsistentPathElements,
+                ));
             }
 
             loc_iters
@@ -607,10 +625,10 @@ fn cubics_to_quadratics(glyph: CheckedGlyph, units_per_em: u16) -> CheckedGlyph 
         }
     }
 
-    CheckedGlyph::Contour {
+    Ok(CheckedGlyph::Contour {
         name,
         paths: new_contours,
-    }
+    })
 }
 
 /// An [ir::Glyph] that has been confirmed to maintain invariants:
@@ -1069,7 +1087,7 @@ mod tests {
         // Therefore, the number of converted quadratic segments increases as the UPEM
         // decreases, or decreases as the UPEM increases.
         let CheckedGlyph::Contour { paths, .. } =
-            cubics_to_quadratics(simple_static_contour_glyph(), upem)
+            cubics_to_quadratics(simple_static_contour_glyph(), upem).unwrap()
         else {
             panic!("Expected a contour glyph");
         };
@@ -1078,6 +1096,24 @@ mod tests {
             paths.values().next().unwrap().segments().count(),
             expected_segments
         );
+    }
+
+    #[test]
+    fn cubics_to_quadratics_rejects_mismatched_elements() {
+        let mut cubic = BezPath::new();
+        cubic.move_to((0.0, 0.0));
+        cubic.curve_to((10.0, 0.0), (10.0, 10.0), (20.0, 10.0));
+
+        let mut loc1 = NormalizedLocation::new();
+        loc1.insert("wght".parse().unwrap(), NormalizedCoord::new(0.0));
+        let mut loc2 = NormalizedLocation::new();
+        loc2.insert("wght".parse().unwrap(), NormalizedCoord::new(1.0));
+
+        let glyph = CheckedGlyph::Contour {
+            name: "bad".into(),
+            paths: HashMap::from([(loc1, cubic), (loc2, BezPath::new())]),
+        };
+        assert!(cubics_to_quadratics(glyph, 1000).is_err());
     }
 
     // Contributor to https://github.com/googlefonts/fontc/pull/1050
@@ -1218,7 +1254,7 @@ mod tests {
                     };
                     simple_glyphs.insert(loc, simple_glyph);
                 }
-                point_seqs_for_simple_glyph(&ir_glyph, simple_glyphs, &global_metrics, true)
+                point_seqs_for_simple_glyph(&ir_glyph, simple_glyphs, &global_metrics, true).unwrap()
             }
             GlyphType::Composite => {
                 point_seqs_for_composite_glyph(&ir_glyph, &global_metrics, true)

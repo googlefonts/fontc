@@ -52,7 +52,10 @@ fn glyph_axes(font_data: &Font) -> Result<BTreeMap<GlyphName, Axes>, Error> {
             if font_axis_names.contains(glyph_axis.name.as_str()) {
                 continue;
             }
-            if glyph_axis.min_value > glyph_axis.default_value
+            if !glyph_axis.min_value.is_finite()
+                || !glyph_axis.default_value.is_finite()
+                || !glyph_axis.max_value.is_finite()
+                || glyph_axis.min_value > glyph_axis.default_value
                 || glyph_axis.default_value > glyph_axis.max_value
             {
                 return Err(Error::InconsistentAxisDefinitions(format!(
@@ -60,7 +63,7 @@ fn glyph_axes(font_data: &Font) -> Result<BTreeMap<GlyphName, Axes>, Error> {
                     glyph_axis.name
                 )));
             }
-            let tag = local_axis_tag(axes.len());
+            let tag = local_axis_tag(axes.len())?;
             let (min, default, max) = axis_tuple(glyph_axis);
             axes.push(Axis {
                 tag,
@@ -81,13 +84,17 @@ fn glyph_axes(font_data: &Font) -> Result<BTreeMap<GlyphName, Axes>, Error> {
 }
 
 /// The synthetic tag of the nth glyph-local axis.
-fn local_axis_tag(index: usize) -> Tag {
+fn local_axis_tag(index: usize) -> Result<Tag, Error> {
+    if index >= 1000 {
+        return Err(Error::InconsistentAxisDefinitions(format!(
+            "too many glyph-local axes ({index} >= 1000)"
+        )));
+    }
     let tag = format!("V{index:03}");
-    Tag::new(
-        tag.as_bytes()
-            .try_into()
-            .expect("index fits in three digits"),
-    )
+    let bytes: [u8; 4] = tag.as_bytes().try_into().map_err(|_| {
+        Error::InconsistentAxisDefinitions(format!("invalid synthetic glyph axis tag '{tag}'"))
+    })?;
+    Ok(Tag::new(&bytes))
 }
 
 /// Normalize a design value against a font axis, clamped into the axis range
@@ -788,14 +795,19 @@ pub(crate) fn to_ir_glyph(
                     // A glyph axis defines the range for its values, whether
                     // they map to its own local tag or to a font axis's tag.
                     (Some(value), Some(glyph_axis)) => {
-                        normalize_glyph_axis_value(value, glyph_axis)
+                        normalize_glyph_axis_value(value, glyph_axis).map_err(|e| {
+                            BadGlyph::new(
+                                fontra_glyph.name.clone(),
+                                BadGlyphKind::FrontendSpecific(e.to_string()),
+                            )
+                        })?
                     }
                     (Some(value), None) => normalize_axis_value(value, axis),
                     (None, _) => axis.default.to_normalized(&axis.converter),
                 };
-                (axis.tag, coord)
+                Ok((axis.tag, coord))
             })
-            .collect();
+            .collect::<Result<_, BadGlyph>>()?;
 
         // Keep the first of multiple sources at the same location.
         if instances.contains_key(&global_location) {
@@ -830,7 +842,13 @@ pub(crate) fn to_ir_glyph(
                     font_data,
                     &mut responds_to_global_axes_cache,
                 );
-                let mut component = to_ir_component(c, static_metadata, base_glyph_axes, reset);
+                let mut component = to_ir_component(c, static_metadata, base_glyph_axes, reset)
+                    .map_err(|e| {
+                        BadGlyph::new(
+                            fontra_glyph.name.clone(),
+                            BadGlyphKind::FrontendSpecific(e.to_string()),
+                        )
+                    })?;
                 // Base glyphs inherit only font axis values.
                 if !reset
                     && let Some(local_axes) = local_axes
@@ -844,9 +862,9 @@ pub(crate) fn to_ir_glyph(
                         }
                     }
                 }
-                component
+                Ok(component)
             })
-            .collect();
+            .collect::<Result<Vec<_>, BadGlyph>>()?;
 
         for anchor in layer.glyph.anchors.iter() {
             let Some(name) = &anchor.name else {
@@ -1029,11 +1047,18 @@ fn axis_tuple(axis: &GlyphAxis) -> (UserCoord, UserCoord, UserCoord) {
 
 /// Similar to fontTools'
 /// [`normalizeValue`](https://github.com/fonttools/fonttools/blob/7af8bf5cbf/Lib/fontTools/varLib/models.py#L54-L84).
-fn normalize_glyph_axis_value(value: f64, axis: &GlyphAxis) -> NormalizedCoord {
+fn normalize_glyph_axis_value(value: f64, axis: &GlyphAxis) -> Result<NormalizedCoord, Error> {
     let (min, default, max) = axis_tuple(axis);
-    let value = value.clamp(min.to_f64(), max.to_f64());
+    let (min_f, max_f) = (min.to_f64(), max.to_f64());
+    if !value.is_finite() || !min_f.is_finite() || !max_f.is_finite() || min_f > max_f {
+        return Err(Error::InconsistentAxisDefinitions(format!(
+            "glyph axis {:?} has invalid bounds ({min_f}, {max_f}) or value {value}",
+            axis.name
+        )));
+    }
+    let value = value.clamp(min_f, max_f);
     let converter = CoordConverter::unmapped(min, default, max);
-    DesignCoord::new(value).to_normalized(&converter)
+    Ok(DesignCoord::new(value).to_normalized(&converter))
 }
 
 fn to_ir_component(
@@ -1041,7 +1066,7 @@ fn to_ir_component(
     static_metadata: &StaticMetadata,
     base_glyph_axes: &[GlyphAxis],
     reset_unspecified_axes: bool,
-) -> Component {
+) -> Result<Component, Error> {
     let global_axes = &static_metadata.all_source_axes;
     let location: NormalizedLocation = component
         .location
@@ -1054,20 +1079,22 @@ fn to_ir_component(
                     .and_then(|axes| axes.iter().find(|a| a.name == *name))
                     .map(|a| a.tag)
                     .or_else(|| global_axes.iter().find(|a| a.name == *name).map(|a| a.tag))?;
-                return Some((tag, normalize_glyph_axis_value(*value, glyph_axis)));
+                return Some(
+                    normalize_glyph_axis_value(*value, glyph_axis).map(|coord| (tag, coord)),
+                );
             }
             global_axes
                 .iter()
                 .find(|a| a.name == *name)
-                .map(|a| (a.tag, normalize_axis_value(*value, a)))
+                .map(|a| Ok((a.tag, normalize_axis_value(*value, a))))
         })
-        .collect();
-    Component::new_variable(
+        .collect::<Result<_, Error>>()?;
+    Ok(Component::new_variable(
         component.name.clone(),
         component.transformation.clone(),
         location,
         reset_unspecified_axes,
-    )
+    ))
 }
 
 /// The sources that kern.
@@ -2519,8 +2546,42 @@ mod tests {
         assert_eq!(
             vec![-1.0, -0.25, 0.0, 0.5, 1.0],
             [-120.0, -25.0, 0.0, 50.0, 100.0]
-                .map(|v| normalize_glyph_axis_value(v, &axis).to_f64())
+                .map(|v| normalize_glyph_axis_value(v, &axis).unwrap().to_f64())
                 .to_vec(),
         );
+    }
+
+    #[test]
+    fn local_axis_tag_rejects_overflow() {
+        assert_eq!(super::local_axis_tag(999).unwrap(), Tag::new(b"V999"));
+        assert!(matches!(
+            super::local_axis_tag(1000),
+            Err(Error::InconsistentAxisDefinitions(_))
+        ));
+    }
+
+    #[test]
+    fn normalize_glyph_axis_value_handles_invalid_bounds() {
+        let inverted = GlyphAxis {
+            name: "bad".into(),
+            min_value: 100.0,
+            default_value: 50.0,
+            max_value: 0.0,
+        };
+        assert!(matches!(
+            normalize_glyph_axis_value(25.0, &inverted),
+            Err(Error::InconsistentAxisDefinitions(_))
+        ));
+
+        let nan_axis = GlyphAxis {
+            name: "nan".into(),
+            min_value: f64::NAN,
+            default_value: 0.0,
+            max_value: 100.0,
+        };
+        assert!(matches!(
+            normalize_glyph_axis_value(25.0, &nan_axis),
+            Err(Error::InconsistentAxisDefinitions(_))
+        ));
     }
 }

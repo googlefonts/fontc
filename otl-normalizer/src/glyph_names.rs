@@ -99,12 +99,8 @@ fn reverse_cmap(font: &FontRef) -> Result<HashMap<GlyphId, u32>, Error> {
         *val = args.0.min(*val);
     };
 
-    for subtable in cmap
-        .encoding_records()
-        .iter()
-        .filter(is_unicode)
-        .map(|rec| rec.subtable(offset_data).unwrap())
-    {
+    for rec in cmap.encoding_records().iter().filter(is_unicode) {
+        let subtable = rec.subtable(offset_data)?;
         match subtable {
             CmapSubtable::Format4(subtable) => subtable.iter().for_each(&mut add_to_map),
             CmapSubtable::Format12(subtable) => subtable.iter().for_each(&mut add_to_map),

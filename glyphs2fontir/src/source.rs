@@ -196,11 +196,11 @@ impl Source for GlyphsIrSource {
     fn compilation_flags(&self) -> Flags {
         let mut flags = Flags::empty();
 
-        let master = self.font_info.font.default_master();
-        if let Some(filters) = master
-            .user_data
-            .get(UFO2FT_FILTERS)
-            .and_then(|pl| pl.as_array())
+        if let Some(master) = self.font_info.font.default_master()
+            && let Some(filters) = master
+                .user_data
+                .get(UFO2FT_FILTERS)
+                .and_then(|pl| pl.as_array())
         {
             // ufo2ft filters explicitly defined in the default master's userData -
             // only set flags for filters that are present. This handles the case
@@ -331,9 +331,14 @@ struct ExportStyle<'a> {
 impl<'a> ExportStyle<'a> {
     fn new(font: &'a Font, export: Option<&'a glyphs_reader::Instance>) -> Self {
         Self {
-            style_name: export.map_or(font.default_master().name.as_str(), |instance| {
-                instance.name.as_str()
-            }),
+            style_name: export.map_or_else(
+                || {
+                    font.default_master()
+                        .map(|m| m.name.as_str())
+                        .unwrap_or_default()
+                },
+                |instance| instance.name.as_str(),
+            ),
             link_style: export
                 .and_then(|instance| instance.link_style.as_deref())
                 .filter(|name| !name.is_empty() && *name != "Regular"),
@@ -1071,15 +1076,19 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         // negate the italic angle because it's clockwise in Glyphs.app whereas it's
         // counter-clockwise in UFO/OpenType and our GlobalMetrics follow the latter
         // https://github.com/googlefonts/glyphsLib/blob/f162e7/Lib/glyphsLib/builder/masters.py#L36
-        let italic_angle = font
-            .default_master()
+        let default_master = font.default_master().ok_or_else(|| {
+            Error::BadSource(BadSource::custom(
+                std::path::PathBuf::new(),
+                "Font has no default master",
+            ))
+        })?;
+        let italic_angle = default_master
             .italic_angle()
             .map(|v| -v)
             .unwrap_or(0.0);
 
         warn_master_font_custom_param_mismatch(font);
 
-        let default_master = font.default_master();
         let selection_flags = selection_flags(font, default_master, export);
 
         // GDEF categories for .glyphs sources are now computed using a two-phase approach:
@@ -1440,7 +1449,7 @@ fn get_number_values(
     fontinfo: &FontInfo,
     font: &Font,
 ) -> Option<HashMap<NormalizedLocation, BTreeMap<SmolStr, OrderedFloat<f64>>>> {
-    if font.default_master().number_values.is_empty() {
+    if font.default_master().is_none_or(|m| m.number_values.is_empty()) {
         return None;
     }
     let values = font
@@ -1615,7 +1624,16 @@ impl Work<Context, WorkId, Error> for KerningLocationsWork {
         // kerning so the kern interpolates across them instead of being pinned
         // toward 0. Check both LTR and RTL kerning -- a master that kerns only
         // RTL is not kernless (fontc#1857 was exactly that miss).
-        let default_master_id = font.default_master().id.clone();
+        let default_master_id = font
+            .default_master()
+            .ok_or_else(|| {
+                Error::BadSource(BadSource::custom(
+                    std::path::PathBuf::new(),
+                    "Font has no default master",
+                ))
+            })?
+            .id
+            .clone();
         kerning_locations.locations = font_info
             .master_positions
             .iter()
@@ -2474,7 +2492,18 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
 
     #[tracing::instrument(name = "glyphs2fontir::ColorGlyphsWork::exec", skip_all)]
     fn exec(&self, context: &Context) -> Result<(), Error> {
-        let default_master_id = self.font_info.font.default_master().id.as_str();
+        let default_master_id = self
+            .font_info
+            .font
+            .default_master()
+            .ok_or_else(|| {
+                Error::BadSource(BadSource::custom(
+                    std::path::PathBuf::new(),
+                    "Font has no default master",
+                ))
+            })?
+            .id
+            .as_str();
 
         if self.font_info.color_glyphs.is_empty() {
             return Ok(());
@@ -2520,7 +2549,9 @@ impl Work<Context, WorkId, Error> for ColorGlyphsWork {
 /// (because master-level handlers happen to run after font-level ones).
 /// <https://github.com/googlefonts/fontc/issues/1856>
 fn warn_master_font_custom_param_mismatch(font: &Font) {
-    let default_master = font.default_master();
+    let Some(default_master) = font.default_master() else {
+        return;
+    };
     let fc = &font.custom_parameters;
     let mc = &default_master.custom_parameters;
 
@@ -5476,7 +5507,7 @@ unitsPerEm = 1000;
             None,
         )
         .unwrap();
-        decompose_components_from_user_data(&source.font_info.font.default_master().user_data)
+        decompose_components_from_user_data(&source.font_info.font.default_master().unwrap().user_data)
     }
 
     #[test]

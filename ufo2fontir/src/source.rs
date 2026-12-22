@@ -1141,7 +1141,7 @@ fn font_infos<'a>(
     Ok(results)
 }
 
-fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
+fn names(font_info: &norad::FontInfo) -> Result<HashMap<NameKey, String>, Error> {
     let mut builder = NameBuilder::default();
 
     builder.set_version(
@@ -1215,12 +1215,35 @@ fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
     // Name records keep their own platform, encoding and language ids.
     if let Some(name_records) = font_info.open_type_name_records.as_ref() {
         for nr in name_records.iter() {
-            let name_id: u16 = nr.name_id.try_into().unwrap();
+            let name_id: u16 = nr.name_id.try_into().map_err(|_| {
+                Error::InvalidEntry(
+                    "openTypeNameRecords nameID",
+                    format!("{} out of range for u16", nr.name_id),
+                )
+            })?;
+            let platform_id: u16 = nr.platform_id.try_into().map_err(|_| {
+                Error::InvalidEntry(
+                    "openTypeNameRecords platformID",
+                    format!("{} out of range for u16", nr.platform_id),
+                )
+            })?;
+            let encoding_id: u16 = nr.encoding_id.try_into().map_err(|_| {
+                Error::InvalidEntry(
+                    "openTypeNameRecords encodingID",
+                    format!("{} out of range for u16", nr.encoding_id),
+                )
+            })?;
+            let lang_id: u16 = nr.language_id.try_into().map_err(|_| {
+                Error::InvalidEntry(
+                    "openTypeNameRecords languageID",
+                    format!("{} out of range for u16", nr.language_id),
+                )
+            })?;
             let key = NameKey {
                 name_id: name_id.into(),
-                platform_id: nr.platform_id.try_into().unwrap(),
-                encoding_id: nr.encoding_id.try_into().unwrap(),
-                lang_id: nr.language_id.try_into().unwrap(),
+                platform_id,
+                encoding_id,
+                lang_id,
             };
             // plist doesn't normalize line endings, see NameBuilder::add
             builder.add_record(key, NameBuilder::normalize_line_endings(nr.string.clone()));
@@ -1232,7 +1255,7 @@ fn names(font_info: &norad::FontInfo) -> HashMap<NameKey, String> {
         .open_type_os2_vendor_id
         .as_deref()
         .unwrap_or(DEFAULT_VENDOR_ID);
-    builder.build(vendor)
+    Ok(builder.build(vendor))
 }
 
 /// <https://unifiedfontobject.org/versions/ufo3/fontinfo.plist/#opentype-head-table-fields>
@@ -1279,7 +1302,7 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
             .ok_or_else(|| BadSource::new(&default_ufo.path, BadSourceKind::ExpectedFile))?;
 
         let units_per_em = units_per_em(font_infos.values())?;
-        let names = names(font_info_at_default);
+        let names = names(font_info_at_default)?;
         let axes = to_ir_axes(&self.designspace.axes)?;
 
         let tags_by_name = axes.iter().map(|a| (a.name.as_str(), a.tag)).collect();
@@ -2903,7 +2926,7 @@ mod tests {
         .get(&String::from("Float-Regular.ufo"))
         .cloned()
         .unwrap();
-        let mut names: Vec<_> = names(&font_info).into_iter().collect();
+        let mut names: Vec<_> = names(&font_info).unwrap().into_iter().collect();
         names.sort_by_key(|(id, v)| (id.name_id, v.clone()));
 
         assert_eq!(
@@ -2948,7 +2971,7 @@ mod tests {
         .get(&String::from("FontInfo-Regular.ufo"))
         .cloned()
         .unwrap();
-        let mut names: Vec<_> = names(&font_info).into_iter().collect();
+        let mut names: Vec<_> = names(&font_info).unwrap().into_iter().collect();
         names.sort();
 
         // The English names come from the fontinfo fields and their fallbacks,
@@ -4961,5 +4984,21 @@ mod tests {
                 Some("Dup")
             );
         }
+    }
+
+    #[test]
+    fn name_records_reject_out_of_range_ids() {
+        let mut font_info = norad::FontInfo::default();
+        font_info.open_type_name_records = Some(vec![norad::fontinfo::NameRecord {
+            name_id: u32::MAX,
+            platform_id: 3,
+            encoding_id: 1,
+            language_id: 0x0409,
+            string: "Bad".to_string(),
+        }]);
+        assert!(matches!(
+            names(&font_info),
+            Err(Error::InvalidEntry("openTypeNameRecords nameID", _))
+        ));
     }
 }

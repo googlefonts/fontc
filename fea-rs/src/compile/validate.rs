@@ -112,7 +112,7 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
             } else if let Some(node) = typed::FeatureVariation::cast(item) {
                 self.validate_feature_variation(&node);
             } else if item.kind() == Kind::AnonKw {
-                unimplemented!("anon")
+                self.warning(item.range(), "anonymous tables are not supported");
             }
         }
         self.finalize();
@@ -424,10 +424,11 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
                     }
                     Kind::CodePageRangeKw => {
                         for number in item.values() {
-                            if super::tables::CodePageRange::bit_for_code_page(
-                                number.parse_signed() as u16,
-                            )
-                            .is_none()
+                            if !number
+                                .parse_unsigned()
+                                .is_some_and(|page| {
+                                    super::tables::CodePageRange::bit_for_code_page(page).is_some()
+                                })
                             {
                                 self.error(number.range(), "not a valid code page");
                             }
@@ -1613,9 +1614,15 @@ fn validate_name_string_encoding(
     to_scan = &to_scan[1..to_scan.len() - 1];
     let token_start = string.range().start;
     let mut cur_off = 1;
+    let mut win_u16 = Vec::new();
     while !to_scan.is_empty() {
         match to_scan.bytes().position(|b| b == b'\\') {
-            None => to_scan = "",
+            None => {
+                if platform == WIN_PLATFORM_ID {
+                    win_u16.extend(to_scan.encode_utf16());
+                }
+                to_scan = "";
+            }
             Some(pos) if platform == WIN_PLATFORM_ID => {
                 let range_start = token_start + cur_off + pos;
                 if let Some(val) = to_scan.get(pos + 1..pos + 5) {
@@ -1628,13 +1635,18 @@ fn validate_name_string_encoding(
                             ),
                         ));
                     }
+                    let num = u16::from_str_radix(val, 16).map_err(|e| {
+                        (range_start..range_start + 5, format!("invalid escape sequence '{e}'"))
+                    })?;
+                    win_u16.extend(to_scan[..pos].encode_utf16());
+                    win_u16.push(num);
                 } else {
                     return Err((
                         range_start..range_start + to_scan[pos..].len(),
                         "windows escape sequences must be four hex digits long".into(),
                     ));
                 }
-                cur_off += to_scan[..pos].len();
+                cur_off += to_scan[..pos].len() + 5;
                 to_scan = &to_scan[pos + 5..];
             }
             Some(pos) => {
@@ -1662,10 +1674,16 @@ fn validate_name_string_encoding(
                         "mac escape sequences must be two hex digits long".into(),
                     ));
                 }
-                cur_off += to_scan[..pos].len();
+                cur_off += to_scan[..pos].len() + 3;
                 to_scan = &to_scan[pos + 3..];
             }
         }
+    }
+    if platform == WIN_PLATFORM_ID && String::from_utf16(&win_u16).is_err() {
+        return Err((
+            string.range(),
+            "invalid UTF-16 escape sequence (unpaired surrogate)".into(),
+        ));
     }
     Ok(())
 }

@@ -62,11 +62,12 @@ where
             let mut temp: IntSet<GlyphId> = glyphs.iter().map(|g| g.into()).collect();
             temp.union(&neutral_glyphs);
             gsub.closure_glyphs(&initial_lookups, &mut temp)?;
-            glyphs.extend(
-                temp.iter()
-                    .filter(|gid| !neutral_glyphs.contains(*gid))
-                    .map(|g| g.try_into().unwrap()),
-            );
+            for gid in temp.iter().filter(|gid| !neutral_glyphs.contains(*gid)) {
+                let gid16: GlyphId16 = gid
+                    .try_into()
+                    .map_err(|_| ReadError::MalformedData("glyph id exceeds u16::MAX"))?;
+                glyphs.insert(gid16);
+            }
         }
     }
 

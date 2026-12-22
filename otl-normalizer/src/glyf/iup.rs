@@ -9,12 +9,20 @@ pub(crate) type Delta = (f64, f64);
 /// `ends` are the inclusive end indices of each contour; the four phantom
 /// points following the last contour are each treated as their own contour.
 pub(crate) fn iup_delta(deltas: &[Option<Coord>], coords: &[Coord], ends: &[usize]) -> Vec<Delta> {
-    let n = coords.len();
+    let n = coords.len().min(deltas.len());
+    let Some(phantom_start) = n.checked_sub(4) else {
+        return Vec::new();
+    };
     let mut out = Vec::with_capacity(n);
     let mut start = 0;
-    for end in ends.iter().copied().chain(n - 4..n) {
-        let end = end + 1;
-        iup_contour(&deltas[start..end], &coords[start..end], &mut out);
+    for end in ends.iter().copied().chain(phantom_start..n) {
+        let Some(end) = end.checked_add(1) else {
+            break;
+        };
+        let (Some(d), Some(c)) = (deltas.get(start..end), coords.get(start..end)) else {
+            break;
+        };
+        iup_contour(d, c, &mut out);
         start = end;
     }
     out
@@ -24,14 +32,14 @@ fn iup_contour(deltas: &[Option<Coord>], coords: &[Coord], out: &mut Vec<Delta>)
     let n = deltas.len();
     let indices: Vec<usize> = (0..n).filter(|i| deltas[*i].is_some()).collect();
     if indices.len() == n {
-        out.extend(deltas.iter().map(|d| to_delta(d.unwrap())));
+        out.extend(deltas.iter().filter_map(|d| d.map(to_delta)));
         return;
     }
     let (Some(&first), Some(&last)) = (indices.first(), indices.last()) else {
         out.extend(std::iter::repeat_n((0.0, 0.0), n));
         return;
     };
-    let explicit = |i: usize| deltas[i].unwrap();
+    let explicit = |i: usize| deltas.get(i).copied().flatten().unwrap_or((0, 0));
     if first != 0 {
         iup_segment(
             &coords[..first],
@@ -226,5 +234,14 @@ mod tests {
         ];
         let out = iup_delta(&deltas, &coords, &[3]);
         assert_eq!(round(&out)[..4], [(10, 0), (10, 0), (25, 0), (40, 0)]);
+    }
+
+    #[test]
+    fn iup_delta_handles_short_and_bad_ends() {
+        assert!(iup_delta(&[], &[], &[]).is_empty());
+        assert!(iup_delta(&[Some((1, 2))], &[(0, 0)], &[]).is_empty());
+        let coords = vec![(0, 0); 5];
+        let deltas = vec![Some((1, 1)); 5];
+        let _ = iup_delta(&deltas, &coords, &[10, 2]);
     }
 }

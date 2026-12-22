@@ -14,4 +14,6 @@ pub enum Error {
     UnknownAxis(Tag),
     #[error("Mappings contain more than one entry for input value {0}")]
     DuplicateMapInput(f64),
+    #[error("Mappings contain non-finite value {0}")]
+    NonFiniteMapValue(f64),
 }

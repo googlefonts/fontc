@@ -50,17 +50,15 @@ pub fn print(
         // TODO: pre-scan GPOS data to collect used subtable indices and filter regions,
         // like gdef::collect_caret_subtables does for ligature carets.
         .map(|ivs| ivs.and_then(|ivs| DeltaComputer::new(ivs, None)))
-        .transpose()
-        .unwrap();
+        .transpose()?;
     let mark_glyph_sets = gdef
         .and_then(|gdef| gdef.mark_glyph_sets_def())
-        .transpose()
-        .unwrap();
+        .transpose()?;
 
-    let script_list = table.script_list().unwrap();
-    let feature_list = table.feature_list().unwrap();
-    let lang_systems = common::get_lang_systems(&script_list, &feature_list);
-    let lookup_rules = get_lookup_rules(&table.lookup_list().unwrap(), var_store.as_ref());
+    let script_list = table.script_list()?;
+    let feature_list = table.feature_list()?;
+    let lang_systems = common::get_lang_systems(&script_list, &feature_list)?;
+    let lookup_rules = get_lookup_rules(&table.lookup_list()?, var_store.as_ref())?;
 
     // so first we iterate through each feature/language/script set
     for sys in &lang_systems {
@@ -112,8 +110,7 @@ fn print_rules<T: PrintNames + Clone>(
             let filter_set = mark_glyph_sets
                 .as_ref()
                 .map(|gsets| gsets.coverages().get(filter_id as usize))
-                .transpose()
-                .unwrap();
+                .transpose()?;
             let glyphs = filter_set.map(|cov| cov.iter().collect::<GlyphSet>());
             if let Some(glyphs) = glyphs {
                 writeln!(f, "# filter glyphs: {}", glyphs.printer(names))?;
@@ -413,20 +410,20 @@ fn normalize_mark_lookups<'a>(
 fn get_lookup_rules(
     lookups: &PositionLookupList,
     delta_computer: Option<&DeltaComputer>,
-) -> LookupRules {
+) -> Result<LookupRules, ReadError> {
     let mut result = LookupRules::default();
     for (id, lookup) in lookups.lookups().iter().enumerate() {
-        let lookup = lookup.unwrap();
+        let lookup = lookup?;
         let flag = lookup.lookup_flag();
         let mark_filter_id = flag
             .contains(LookupFlag::USE_MARK_FILTERING_SET)
             .then_some(lookup.mark_filtering_set())
             .flatten();
-        let subtables = lookup.subtables().unwrap();
+        let subtables = lookup.subtables()?;
         match subtables {
             PositionSubtables::Pair(subs) => {
                 let subs = subs.iter().flat_map(|sub| sub.ok()).collect::<Vec<_>>();
-                let rules = pairpos::get_pairpos_rules(&subs, delta_computer).unwrap();
+                let rules = pairpos::get_pairpos_rules(&subs, delta_computer)?;
                 result.pairpos.push(Lookup::new(id, rules, flag, None));
             }
             PositionSubtables::MarkToBase(subs) => {
@@ -438,7 +435,7 @@ fn get_lookup_rules(
                         MarkBasePos::Format2(_) => None,
                     })
                     .collect::<Vec<_>>();
-                let rules = marks::get_mark_base_rules(&subs, delta_computer).unwrap();
+                let rules = marks::get_mark_base_rules(&subs, delta_computer)?;
                 result
                     .markbase
                     .push(Lookup::new(id, rules, flag, mark_filter_id));
@@ -452,7 +449,7 @@ fn get_lookup_rules(
                         MarkMarkPos::Format2(_) => None,
                     })
                     .collect::<Vec<_>>();
-                let rules = marks::get_mark_mark_rules(&subs, delta_computer).unwrap();
+                let rules = marks::get_mark_mark_rules(&subs, delta_computer)?;
                 result
                     .markmark
                     .push(Lookup::new(id, rules, flag, mark_filter_id));
@@ -466,7 +463,7 @@ fn get_lookup_rules(
                         MarkLigPos::Format2(_) => None,
                     })
                     .collect::<Vec<_>>();
-                let rules = marks::get_mark_liga_rules(&subs, delta_computer).unwrap();
+                let rules = marks::get_mark_liga_rules(&subs, delta_computer)?;
                 result
                     .markliga
                     .push(Lookup::new(id, rules, flag, mark_filter_id));
@@ -480,7 +477,7 @@ fn get_lookup_rules(
                         CursivePos::Format2(_) => None,
                     })
                     .collect::<Vec<_>>();
-                let rules = cursive::get_cursive_rules(&subs, delta_computer).unwrap();
+                let rules = cursive::get_cursive_rules(&subs, delta_computer)?;
                 result
                     .cursive
                     .push(Lookup::new(id, rules, flag, mark_filter_id));
@@ -488,7 +485,7 @@ fn get_lookup_rules(
             _ => (),
         }
     }
-    result
+    Ok(result)
 }
 
 impl From<i16> for ResolvedValue {
@@ -571,7 +568,7 @@ mod tests {
         )
         .unwrap();
 
-        let rules = get_lookup_rules(&lookup_list.into(), None);
+        let rules = get_lookup_rules(&lookup_list.into(), None).unwrap();
 
         let our_rules = rules
             .pairpos_rules(&[0, 1])
@@ -614,7 +611,7 @@ mod tests {
         )
         .unwrap();
 
-        let rules = get_lookup_rules(&lookup_list.into(), None);
+        let rules = get_lookup_rules(&lookup_list.into(), None).unwrap();
 
         let our_rules = rules
             .pairpos_rules(&[0, 1])
@@ -670,7 +667,7 @@ mod tests {
         )
         .unwrap();
 
-        let rules = get_lookup_rules(&lookup_list.into(), None);
+        let rules = get_lookup_rules(&lookup_list.into(), None).unwrap();
 
         let mark_base_rules = rules
             .markbase_rules(&[0, 1])

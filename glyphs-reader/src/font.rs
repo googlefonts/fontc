@@ -1917,8 +1917,10 @@ impl RawLayer {
         // In Glyphs v2, 'brace' or intermediate layer coordinates are stored in the
         // layer name as comma-separated values inside braces
         let mut brace_coordinates = Vec::new();
-        if let (Some(start), Some(end)) = (self.name.find('{'), self.name.find('}')) {
-            let mut tokenizer = Tokenizer::new(&self.name[start..=end]);
+        if let (Some(start), Some(end)) = (self.name.find('{'), self.name.find('}'))
+            && let Some(slice) = self.name.get(start..=end)
+        {
+            let mut tokenizer = Tokenizer::new(slice);
             // we don't want this to fail, technically '{foobar}' is valid inside a
             // layer name which is not meant to specify intermediate coordinates.
             // Typos are also possible. Perhaps we should warn?
@@ -2369,18 +2371,30 @@ impl GlyphsV2OrderedAxes for RawInstance {
     }
 }
 
-fn parse_node_from_string(value: &str) -> Node {
+fn parse_node_from_string(value: &str) -> Result<Node, crate::plist::Error> {
     let mut spl = value.splitn(3, ' ');
-    let x = spl.next().unwrap().parse().unwrap();
-    let y = spl.next().unwrap().parse().unwrap();
+    let x = spl
+        .next()
+        .ok_or(crate::plist::Error::ExpectedNumber)?
+        .parse()
+        .map_err(|_| crate::plist::Error::ExpectedNumber)?;
+    let y = spl
+        .next()
+        .ok_or(crate::plist::Error::ExpectedNumber)?
+        .parse()
+        .map_err(|_| crate::plist::Error::ExpectedNumber)?;
     let pt = Point::new(x, y);
-    let mut raw_node_type = spl.next().unwrap();
+    let mut raw_node_type = spl
+        .next()
+        .ok_or_else(|| crate::plist::Error::Parse(format!("missing node type in '{value}'")))?;
     // drop the userData dict, we don't use it for compilation
-    if raw_node_type.contains('{') {
-        raw_node_type = raw_node_type.split('{').next().unwrap().trim_end();
+    if let Some((before, _)) = raw_node_type.split_once('{') {
+        raw_node_type = before.trim_end();
     }
-    let node_type = raw_node_type.parse().unwrap();
-    Node { pt, node_type }
+    let node_type = raw_node_type
+        .parse()
+        .map_err(|_| crate::plist::Error::Parse(format!("unknown node type '{raw_node_type}'")))?;
+    Ok(Node { pt, node_type })
 }
 
 fn parse_node_from_tokenizer(tokenizer: &mut Tokenizer<'_>) -> Result<Node, crate::plist::Error> {
@@ -2435,8 +2449,8 @@ impl FromPlist for Node {
         use crate::plist::Error;
         let tok = tokenizer.lex()?;
         let node = match &tok {
-            Token::Atom(value) => parse_node_from_string(value),
-            Token::String(value) => parse_node_from_string(value),
+            Token::Atom(value) => parse_node_from_string(value)?,
+            Token::String(value) => parse_node_from_string(value)?,
             Token::OpenParen => {
                 let node = parse_node_from_tokenizer(tokenizer)?;
                 tokenizer.eat(b')')?;
@@ -3149,9 +3163,12 @@ fn make_glyph_order(
 }
 
 // glyphs2 uses hex, glyphs3 uses base10
-fn parse_codepoint_str(s: &str, radix: u32) -> Vec<u32> {
+fn parse_codepoint_str(s: &str, radix: u32) -> Result<Vec<u32>, Error> {
     s.split(',')
-        .map(|cp| u32::from_str_radix(cp, radix).unwrap())
+        .map(|cp| {
+            u32::from_str_radix(cp, radix)
+                .map_err(|e| Error::BadValue(format!("invalid codepoint '{cp}': {e}")))
+        })
         .collect()
 }
 
@@ -3619,7 +3636,11 @@ impl TryFrom<RawShape> for Shape {
         // See <https://github.com/schriftgestalt/GlyphsSDK/blob/Glyphs3/GlyphsFileFormat/GlyphsFileFormatv3.md#differences-between-version-2>
 
         let shape = if let Some(glyph_name) = from.glyph_name {
-            assert!(!glyph_name.is_empty(), "A pointless component");
+            if glyph_name.is_empty() {
+                return Err(Error::StructuralError(
+                    "Component has empty glyph name".to_string(),
+                ));
+            }
 
             // V3 vs v2: The transform entry has been replaced by angle, pos, scale and slant.
             let mut transform = if let Some(transform) = from.transform {
@@ -3739,23 +3760,24 @@ impl RawLayer {
                 let pos = if let Some(pos) = ra.pos {
                     pos
                 } else if let Some(raw) = ra.position {
-                    Point::parse_plist(&raw).unwrap()
+                    Point::parse_plist(&raw)?
                 } else {
                     Point::ZERO
                 };
-                Anchor { name: ra.name, pos }
+                Ok(Anchor { name: ra.name, pos })
             })
-            .collect();
+            .collect::<Result<_, Error>>()?;
 
         let mut attributes = self.attributes;
         // convert v2 bracket layers (based on name) into AxisRule attrs
         if let Some(axis_rule) =
             AxisRule::from_layer_name(&self.name).filter(|_| format_version.is_v2())
         {
-            assert!(
-                attributes.axis_rules.is_empty(),
-                "glyphs v2 does not use axisRules attr"
-            );
+            if !attributes.axis_rules.is_empty() {
+                return Err(Error::StructuralError(
+                    "glyphs v2 does not use axisRules attr".to_string(),
+                ));
+            }
             attributes.axis_rules.push(axis_rule);
         }
         let smart_component_positions = if format_version.is_v2() {
@@ -3910,6 +3932,7 @@ impl RawGlyph {
             .unicode
             .filter(|RawCodepoints(s)| !s.is_empty())
             .map(|RawCodepoints(s)| parse_codepoint_str(&s, format_version.codepoint_radix()))
+            .transpose()?
             .unwrap_or_default();
 
         if (category.is_none() || sub_category.is_none() || production_name.is_none())
@@ -4240,8 +4263,12 @@ impl Instance {
                 &value.axes_values,
                 value
                     .weight_class
-                    .as_ref()
-                    .map(|v| f64::from_str(v).unwrap())
+                    .as_deref()
+                    .map(|v| {
+                        f64::from_str(v)
+                            .map_err(|e| Error::BadValue(format!("invalid weightClass '{v}': {e}")))
+                    })
+                    .transpose()?
                     .unwrap_or(400.0),
             );
         }
@@ -4256,14 +4283,20 @@ impl Instance {
                 value.axes_values.as_ref(),
                 value
                     .width_class
-                    .as_ref()
-                    .map(|v| match WidthClass::try_from(u16::from_str(v).unwrap()) {
-                        Ok(width_class) => width_class.to_percent(),
-                        Err(err) => {
-                            warn!("{err}");
-                            100.0
-                        }
+                    .as_deref()
+                    .map(|v| {
+                        let raw = u16::from_str(v).map_err(|e| {
+                            Error::BadValue(format!("invalid widthClass '{v}': {e}"))
+                        })?;
+                        Ok::<_, Error>(match WidthClass::try_from(raw) {
+                            Ok(width_class) => width_class.to_percent(),
+                            Err(err) => {
+                                warn!("{err}");
+                                100.0
+                            }
+                        })
                     })
+                    .transpose()?
                     .unwrap_or(100.0),
             );
         }
@@ -4652,15 +4685,14 @@ impl Font {
     }
 
     pub fn color_palettes(&self) -> Option<&Vec<Vec<Color>>> {
-        self.default_master()
-            .custom_parameters
-            .color_palettes
-            .as_ref()
+        self.masters
+            .get(self.default_master_idx)
+            .and_then(|m| m.custom_parameters.color_palettes.as_ref())
             .or(self.custom_parameters.color_palettes.as_ref())
     }
 
     pub fn default_palette(&self) -> Option<&[Color]> {
-        self.color_palettes().map(|p| p[0].as_slice())
+        self.color_palettes()?.first().map(Vec::as_slice)
     }
 
     fn preprocess(&mut self) -> Result<(), Error> {
@@ -4695,7 +4727,7 @@ impl Font {
     /// alternate layers instead (see [`Self::apply_alternate_layers`]), and the
     /// copies would only get in the way there.
     // https://github.com/googlefonts/glyphsLib/blob/c4db6b981d/Lib/glyphsLib/builder/bracket_layers.py#L176
-    pub fn align_bracket_layers(&mut self) {
+    pub fn align_bracket_layers(&mut self) -> Result<(), Error> {
         // python does this recursively but we'll presort instead
         let todo = self.depth_sorted_composite_glyphs();
 
@@ -4709,7 +4741,12 @@ impl Font {
                 .collect::<IndexSet<_>>();
             for layer in &glyph.layers {
                 for comp in layer.components() {
-                    let comp_glyph = self.glyphs.get(&comp.name).unwrap();
+                    let Some(comp_glyph) = self.glyphs.get(&comp.name) else {
+                        return Err(Error::StructuralError(format!(
+                            "Glyph '{name}' references missing component '{}'",
+                            comp.name
+                        )));
+                    };
 
                     let comp_bracket_layers = comp_glyph
                         .bracket_layers
@@ -4763,6 +4800,7 @@ impl Font {
                 .bracket_layers
                 .extend_from_slice(&new_layers);
         }
+        Ok(())
     }
 
     // smart components get converted into normal paths before IR.
@@ -4928,8 +4966,8 @@ impl Font {
         RawFont::load(glyphs_file.as_ref()).and_then(Font::try_from)
     }
 
-    pub fn default_master(&self) -> &FontMaster {
-        &self.masters[self.default_master_idx]
+    pub fn default_master(&self) -> Option<&FontMaster> {
+        self.masters.get(self.default_master_idx)
     }
 
     /// Apply the alternate (bracket) layers for a static font built at
@@ -5604,7 +5642,7 @@ unitsPerEm = 1000;
     }
 
     fn assert_wght_var_metrics(font: &Font) {
-        let default_master = font.default_master();
+        let default_master = font.default_master().unwrap();
         assert_eq!(737.0, default_master.ascender().unwrap());
         assert_eq!(-42.0, default_master.descender().unwrap());
     }
@@ -6192,7 +6230,7 @@ slant = (10);
         assert_eq!(
             (132.0, 2),
             (
-                font.default_master().axes_values[wght_idx].into_inner(),
+                font.default_master().unwrap().axes_values[wght_idx].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6272,7 +6310,7 @@ slant = (10);
         assert_eq!(
             (22.0, 0),
             (
-                font.default_master().axes_values[0].into_inner(),
+                font.default_master().unwrap().axes_values[0].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6600,7 +6638,7 @@ etc;
         assert_eq!(
             (400.0, 1),
             (
-                font.default_master().axes_values[wght_idx].into_inner(),
+                font.default_master().unwrap().axes_values[wght_idx].into_inner(),
                 font.default_master_idx
             )
         );
@@ -6641,7 +6679,7 @@ etc;
     #[test]
     fn read_typo_whatsits() {
         let font = Font::load(&glyphs2_dir().join("WghtVar_OS2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(Some(1193), master.custom_parameters.typo_ascender);
         assert_eq!(Some(-289), master.custom_parameters.typo_descender);
     }
@@ -6871,7 +6909,7 @@ etc;
     #[test]
     fn v2_alignment_zones_to_metrics() {
         let font = Font::load(&glyphs2_dir().join("alignment_zones_v2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
 
         assert_eq!(master.get_metric("ascender"), Some((800., 17.)));
         assert_eq!(master.get_metric("cap height"), Some((700., 16.)));
@@ -6889,7 +6927,7 @@ etc;
         // it is not relevant to build OS/2 and MVAR tables.
         // We match glyphsLib and only consider the first metric with a given name.
         let font = Font::load(&glyphs3_dir().join("WghtVar_OS2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
 
         assert_eq!(master.get_metric("x-height"), Some((501., 0.)));
     }
@@ -6897,7 +6935,7 @@ etc;
     #[test]
     fn v2_preserve_custom_alignment_zones() {
         let font = Font::load(&glyphs2_dir().join("alignment_zones_v2.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(master.get_metric("zone 1"), Some((1000., 20.)));
         assert_eq!(master.get_metric("zone 2"), Some((-100., -15.)));
     }
@@ -7091,7 +7129,7 @@ unitsPerEm = 1000;
 
         let font = Font::load(&glyphs2_dir().join("MasterNameNotExactlyItalic.glyphs")).unwrap();
 
-        assert_eq!(font.default_master().name, "ThinItalic");
+        assert_eq!(font.default_master().unwrap().name, "ThinItalic");
     }
 
     // We had a bug where if a master wasn't at a mapping point the Axis Mapping was modified
@@ -7270,7 +7308,7 @@ unitsPerEm = 1000;
     #[test]
     fn zero_value_metrics() {
         let font = Font::load(&glyphs3_dir().join("ZeroMetrics.glyphs")).unwrap();
-        let master = font.default_master();
+        let master = font.default_master().unwrap();
         assert_eq!(master.ascender(), Some(789.));
         // this has no value set, but has overshoot set, so this should be a 0
         assert_eq!(master.cap_height(), Some(0.));
@@ -9006,5 +9044,119 @@ unitsPerEm = 1000;
         assert_eq!(glyph.category, Some(Category::Mark));
         assert_eq!(glyph.sub_category, Some(Subcategory::Nonspacing));
         assert_eq!(glyph.production_name.as_deref(), Some("uniE000"));
+    }
+
+    #[test]
+    fn malformed_v2_layer_name_braces_do_not_panic() {
+        let mut layer = RawLayer {
+            name: "Regular }flipped{".to_string(),
+            ..Default::default()
+        };
+        layer.v2_to_v3_attributes();
+        assert!(layer.attributes.coordinates.is_empty());
+    }
+
+    #[test]
+    fn malformed_node_string_returns_error() {
+        assert!(parse_node_from_string("10").is_err());
+        assert!(parse_node_from_string("10 20").is_err());
+        assert!(parse_node_from_string("notanumber 20 LINE").is_err());
+        assert!(parse_node_from_string("10 20 BOGUS").is_err());
+    }
+
+    #[test]
+    fn malformed_codepoint_str_returns_error() {
+        assert!(parse_codepoint_str("ZZZZ", 16).is_err());
+        assert!(parse_codepoint_str("12,abc", 10).is_err());
+    }
+
+    #[test]
+    fn empty_component_name_returns_error() {
+        let raw = RawShape {
+            glyph_name: Some(SmolStr::new("")),
+            ..Default::default()
+        };
+        assert!(Shape::try_from(raw).is_err());
+    }
+
+    #[test]
+    fn v2_layer_with_malformed_anchor_or_axis_rules_returns_error() {
+        let bad_anchor = RawLayer {
+            anchors: vec![RawAnchor {
+                name: "top".into(),
+                position: Some("{not, a, point}".into()),
+                pos: None,
+            }],
+            ..Default::default()
+        };
+        assert!(bad_anchor.build(FormatVersion::V2).is_err());
+
+        let bad_v2_bracket = RawLayer {
+            name: "Regular [100]".to_string(),
+            attributes: LayerAttributes {
+                axis_rules: vec![AxisRule {
+                    min: Some(OrderedFloat(100.0)),
+                    max: None,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(bad_v2_bracket.build(FormatVersion::V2).is_err());
+    }
+
+    #[test]
+    fn empty_color_palettes_are_handled() {
+        let mut font = Font {
+            masters: vec![FontMaster {
+                id: "m01".to_string(),
+                name: "Regular".to_string(),
+                axes_values: vec![],
+                metric_values: BTreeMap::new(),
+                number_values: BTreeMap::new(),
+                custom_parameters: CustomParameters::default(),
+                user_data: BTreeMap::new(),
+                metrics_source_id: None,
+            }],
+            ..Default::default()
+        };
+        font.custom_parameters.color_palettes = Some(vec![]);
+        assert_eq!(font.default_palette(), None);
+
+        let masterless = Font::default();
+        assert_eq!(masterless.default_palette(), None);
+    }
+
+    #[test]
+    fn align_bracket_layers_does_not_panic_on_dangling_component() {
+        let mut font = Font {
+            masters: vec![FontMaster {
+                id: "m01".to_string(),
+                name: "Regular".to_string(),
+                axes_values: vec![],
+                metric_values: BTreeMap::new(),
+                number_values: BTreeMap::new(),
+                custom_parameters: CustomParameters::default(),
+                user_data: BTreeMap::new(),
+                metrics_source_id: None,
+            }],
+            ..Default::default()
+        };
+        let comp_glyph = Glyph {
+            name: "A".into(),
+            layers: vec![Layer {
+                layer_id: "m01".to_string(),
+                shapes: vec![Shape::Component(Component {
+                    name: "Missing".into(),
+                    ..Default::default()
+                })],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        font.glyphs.insert("A".into(), comp_glyph);
+        // depth_sorted_composite_glyphs drops glyphs with missing component refs,
+        // and align_bracket_layers returns Err if one ever reaches the loop.
+        assert!(font.align_bracket_layers().is_ok());
     }
 }

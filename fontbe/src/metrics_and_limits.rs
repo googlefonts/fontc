@@ -226,7 +226,10 @@ impl MaxBuilder {
     }
 
     // FontTools maxp <https://github.com/fonttools/fonttools/blob/e8146a6d0725d398cfa110cba683946ee762f8e2/Lib/fontTools/ttLib/tables/_m_a_x_p.py#L53>
-    fn update_composite_limits(&mut self) -> GlyphLimits {
+    fn update_composite_limits(
+        &mut self,
+        glyph_order: &fontir::ir::GlyphOrder,
+    ) -> Result<GlyphLimits, Error> {
         let mut pending = self
             .glyph_info
             .iter()
@@ -266,13 +269,16 @@ impl MaxBuilder {
                 overall_max = overall_max.max(limit);
                 false
             });
-            assert!(
-                pending.len() < size_before,
-                "Stuck with {size_before} of unknown depth"
-            );
+            if pending.len() >= size_before {
+                let stalled = pending
+                    .iter()
+                    .filter_map(|gid| glyph_order.glyph_name(gid.to_u32() as usize).cloned())
+                    .collect();
+                return Err(Error::CompositesStalled(stalled));
+            }
         }
 
-        overall_max
+        Ok(overall_max)
     }
 }
 
@@ -399,7 +405,7 @@ impl Work<Context, AnyWorkId, Error> for MetricAndLimitWork {
                 });
 
         // Might as well do maxp while we're here
-        let composite_limits = max_builder.update_composite_limits();
+        let composite_limits = max_builder.update_composite_limits(&glyph_order)?;
         let maxp = Maxp {
             num_glyphs: glyph_order.len().try_into().unwrap(),
             // maxp computes it's version based on whether fields are set
@@ -468,5 +474,23 @@ mod tests {
         let mut glyph_limits = MetricsBuilder::default();
         glyph_limits.update(width, 0, None);
         assert_eq!(width, glyph_limits.advance_max);
+    }
+
+    #[test]
+    fn cyclic_composite_limits_return_error() {
+        let mut glyph_order = fontir::ir::GlyphOrder::new();
+        let name = fontdrasil::types::GlyphName::from("loop");
+        glyph_order.insert(name.clone());
+        let gid = glyph_order.glyph_id(&name).unwrap();
+        let mut max_builder = MaxBuilder::default();
+        max_builder.glyph_info.insert(
+            gid.into(),
+            GlyphInfo {
+                limits: None,
+                components: Some(vec![gid.into()]),
+            },
+        );
+        let err = max_builder.update_composite_limits(&glyph_order).unwrap_err();
+        assert!(matches!(err, Error::CompositesStalled(names) if names == vec![name]));
     }
 }

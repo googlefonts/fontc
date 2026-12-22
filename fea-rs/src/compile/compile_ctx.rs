@@ -1585,7 +1585,15 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
 
     fn resolve_name(&mut self, table: &typed::NameTable) {
         for record in table.statements() {
-            let name_id = NameId::new(record.name_id().parse().unwrap());
+            // `validate_name` already validates `name_id` and records the error;
+            // skip here to avoid panicking or duplicating the diagnostic.
+            let name_id = match record.name_id().parse() {
+                Ok(id) => NameId::new(id),
+                Err(err) => {
+                    log::error!("skipping invalid name table record name_id: {err}");
+                    continue;
+                }
+            };
             let spec = self.resolve_name_spec(&record.entry());
             self.tables.name.add(name_id, spec);
         }
@@ -1596,7 +1604,9 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
         for item in table.statements() {
             match item {
                 typed::Os2TableItem::Number(val) => {
-                    let value = val.number().parse_unsigned().unwrap();
+                    let Some(value) = val.number().parse_unsigned() else {
+                        continue;
+                    };
                     match val.keyword().text.as_str() {
                         "WeightClass" => os2.us_weight_class = Some(value),
                         "WidthClass" => os2.us_width_class = Some(value),
@@ -1635,9 +1645,11 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                     }
                     Kind::CodePageRangeKw => {
                         for val in list.values() {
-                            os2.code_page_range
-                                .get_or_insert_default()
-                                .add_code_page(val.parse_unsigned().unwrap());
+                            if let Some(page) = val.parse_unsigned() {
+                                os2.code_page_range
+                                    .get_or_insert_default()
+                                    .add_code_page(page);
+                            }
                         }
                     }
                     _ => unreachable!("checked at parse time"),
@@ -1646,7 +1658,9 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                     os2.ach_vend_id = Some(item.parse_tag().expect("validated"));
                 }
                 typed::Os2TableItem::FamilyClass(item) => {
-                    os2.s_family_class = Some(item.value().parse().unwrap() as i16)
+                    if let Ok(class) = item.value().parse() {
+                        os2.s_family_class = Some(class as i16);
+                    }
                 }
             }
         }
@@ -1654,8 +1668,13 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     }
 
     fn resolve_stat(&mut self, table: &typed::StatTable) {
+        let (table_file, table_range) = self.tree.source_map().resolve_range(table.tag().range());
         let mut stat = super::tables::StatBuilder {
-            name: super::tables::StatFallbackName::Id(u16::MAX.into()),
+            name: super::tables::StatFallbackName::Id {
+                id: u16::MAX.into(),
+                file: table_file,
+                range: table_range,
+            },
             records: Vec::new(),
             values: Vec::new(),
         };
@@ -1664,10 +1683,16 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
             match item {
                 typed::StatTableItem::ElidedFallbackName(name) => {
                     if let Some(id) = name.elided_fallback_name_id() {
-                        //FIXME: validate
-                        stat.name = super::tables::StatFallbackName::Id(
-                            id.parse_unsigned().unwrap().into(),
-                        );
+                        if let Some(parsed) = id.parse_unsigned() {
+                            let (file, range) = self.tree.source_map().resolve_range(id.range());
+                            stat.name = super::tables::StatFallbackName::Id {
+                                id: parsed.into(),
+                                file,
+                                range,
+                            };
+                        } else {
+                            self.error(id.range(), "expected positive number");
+                        }
                     } else {
                         let names = name.names().map(|n| self.resolve_name_spec(&n)).collect();
                         stat.name = super::tables::StatFallbackName::Record(names);
@@ -1678,8 +1703,10 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                 }
                 typed::StatTableItem::DesignAxis(value) => {
                     let tag = value.tag().to_raw();
-                    let ordering = value.ordering().parse_unsigned().unwrap();
-                    //FIXME: validate
+                    let Some(ordering) = value.ordering().parse_unsigned() else {
+                        self.error(value.ordering().range(), "expected positive number");
+                        continue;
+                    };
                     let name = value.names().map(|n| self.resolve_name_spec(&n)).collect();
                     stat.records.push(super::tables::AxisRecord {
                         tag,
@@ -1811,9 +1838,11 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                     let glyphs = self.resolve_glyph_or_class(&rule.target());
                     let indices = rule
                         .indices()
-                        .map(|n| n.parse_unsigned().unwrap())
+                        .filter_map(|n| n.parse_unsigned())
                         .collect::<Vec<_>>();
-                    assert!(!indices.is_empty(), "check this in validation");
+                    if indices.is_empty() {
+                        continue;
+                    }
                     for glyph in glyphs.iter() {
                         gdef.attach
                             .entry(glyph)
@@ -1834,7 +1863,7 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                             .collect(),
                         typed::LigatureCaretValue::Index(items) => items
                             .values()
-                            .map(|n| CaretValue::PointIndex(n.parse_unsigned().unwrap()))
+                            .filter_map(|n| n.parse_unsigned().map(CaretValue::PointIndex))
                             .collect(),
                     };
                     for glyph in glyphs.iter() {
@@ -1884,15 +1913,21 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
 
         let platform_id = node
             .platform_id()
-            .map(|n| n.parse().unwrap())
+            .and_then(|n| n.parse().ok())
             .unwrap_or(tags::WIN_PLATFORM_ID);
 
         let (encoding_id, language_id) = match node.platform_and_language_ids() {
-            Some((platform, language)) => (platform.parse().unwrap(), language.parse().unwrap()),
+            Some((platform, language)) => (
+                platform.parse().unwrap_or(0),
+                language.parse().unwrap_or(0),
+            ),
             None => match platform_id {
                 tags::MAC_PLATFORM_ID => MAC_DEFAULT_IDS,
                 tags::WIN_PLATFORM_ID => WIN_DEFAULT_IDS,
-                _ => panic!("missed validation"),
+                _ => {
+                    self.error(node.range(), "platform id must be one of '1' or '3'");
+                    WIN_DEFAULT_IDS
+                }
             },
         };
         super::tables::NameSpec {

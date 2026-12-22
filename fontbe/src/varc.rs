@@ -23,7 +23,7 @@ use write_fonts::{
 };
 
 use crate::{
-    error::Error,
+    error::{Error, GlyphProblem},
     orchestration::{AnyWorkId, BeWork, Context, WorkId},
 };
 
@@ -421,8 +421,15 @@ impl Work<Context, AnyWorkId, Error> for VarcWork {
                 let instances: Vec<(&NormalizedLocation, &ir::Component)> = glyph
                     .sources()
                     .iter()
-                    .map(|(loc, inst)| (loc, &inst.components[idx]))
-                    .collect();
+                    .map(|(loc, inst)| {
+                        inst.components
+                            .get(idx)
+                            .map(|c| (loc, c))
+                            .ok_or_else(|| {
+                                Error::GlyphError(name.clone(), GlyphProblem::InconsistentComponents)
+                            })
+                    })
+                    .collect::<Result<_, Error>>()?;
                 components.push(build_variable_component(
                     component_gid,
                     component,

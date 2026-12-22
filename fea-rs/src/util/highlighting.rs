@@ -58,7 +58,9 @@ pub(crate) fn write_diagnostic(
     let line_width = line_width.unwrap_or(MAX_PRINT_WIDTH);
     let span = err.message.span.range();
     let (line_n, text) = source.line_containing_offset(span.start);
-    let line_start = source.offset_for_line_number(line_n);
+    let Some(line_start) = source.offset_for_line_number(line_n) else {
+        return;
+    };
     let err_start = span.start - line_start;
 
     // if a line is really long, we clip it

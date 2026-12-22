@@ -76,10 +76,15 @@ impl FeatureVariationsProvider {
                     .map(|subs| lookup_map.get(&subs).copied().unwrap())
                     .collect::<Vec<_>>();
                 indices.sort();
-                let condition_set = cond_set.to_condition_set(static_metadata);
-                (condition_set, indices)
+                let condition_set = cond_set.to_condition_set(static_metadata).map_err(|e| {
+                    Error::OutOfBounds {
+                        what: "feature variation condition set".to_string(),
+                        value: e.to_string(),
+                    }
+                })?;
+                Ok((condition_set, indices))
             })
-            .collect::<Vec<_>>();
+            .collect::<Result<Vec<_>, Error>>()?;
 
         Ok(FeatureVariationsProvider {
             tags: ir_variations.features.clone(),

@@ -720,7 +720,10 @@ pub struct Tokenizer<'a> {
 impl Debug for Tokenizer<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let start = self.idx;
-        let end = (start + 16).min(self.content.len());
+        let mut end = (start + 16).min(self.content.len());
+        while end > start && !self.content.is_char_boundary(end) {
+            end -= 1;
+        }
         f.debug_struct("Tokenizer")
             .field("content", &&self.content[start..end])
             .field("idx", &self.idx)
@@ -937,11 +940,18 @@ impl FromPlist for Affine {
             Token::String(val) => val,
             _ => return Err(Error::ExpectedString),
         };
-        let raw = &raw[1..raw.len() - 1];
-        let coords: Vec<f64> = raw.split(", ").map(|c| c.parse().unwrap()).collect();
-        Ok(Affine::new([
-            coords[0], coords[1], coords[2], coords[3], coords[4], coords[5],
-        ]))
+        let raw = raw
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .ok_or_else(|| Error::Parse(format!("invalid affine transform '{raw}'")))?;
+        let coords: Vec<f64> = raw
+            .split(", ")
+            .map(|c| c.parse::<f64>().map_err(|_| Error::ExpectedNumber))
+            .collect::<Result<_, _>>()?;
+        let coords: [f64; 6] = coords
+            .try_into()
+            .map_err(|_| Error::Parse("wrong number of coords in affine transform".to_string()))?;
+        Ok(Affine::new(coords))
     }
 }
 
@@ -1211,5 +1221,30 @@ mod tests {
                 Tokenizer::new("\"1\"").parse::<f64>(),
             )
         );
+    }
+
+    #[test]
+    fn tokenizer_debug_handles_multibyte_utf8_boundary() {
+        // 'é' is 2 bytes, placed so index 16 falls in the middle of the character.
+        let content = format!("{}{}", "a".repeat(15), "érest");
+        let tok = Tokenizer::new(&content);
+        let formatted = format!("{tok:?}");
+        assert!(formatted.contains("Tokenizer"));
+    }
+
+    #[test]
+    fn parse_malformed_affine_returns_error() {
+        for bad in [
+            "\"\"",
+            "\"{\"",
+            "\"{1, 2, 3}\"",
+            "\"{1, nope, 3, 4, 5, 6}\"",
+            "\"é\"",
+        ] {
+            assert!(
+                Tokenizer::new(bad).parse::<Affine>().is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 }

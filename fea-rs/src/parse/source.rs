@@ -246,9 +246,12 @@ impl Source {
 
     /// Return the offset of the start of the (1-indexed) line.
     ///
-    /// Panics if the line number exceeds the total number of lines in the file.
-    pub fn offset_for_line_number(&self, line_number: usize) -> usize {
-        self.line_offsets[line_number - 1]
+    /// Returns `None` if `line_number` is `0` or exceeds the total number of
+    /// lines in the file.
+    pub fn offset_for_line_number(&self, line_number: usize) -> Option<usize> {
+        line_number
+            .checked_sub(1)
+            .and_then(|idx| self.line_offsets.get(idx).copied())
     }
 }
 
@@ -405,5 +408,15 @@ mod tests {
         // LF then CR then CRLF
         let offsets = line_offsets("a\nb\rc\r\nd");
         assert_eq!(&*offsets, &[0, 2, 4, 7]);
+    }
+
+    #[test]
+    fn offset_for_line_number_oob_returns_none() {
+        let source = Source::new("test.fea".into(), "aaa\nbbb\nccc".into());
+        assert_eq!(source.offset_for_line_number(0), None);
+        assert_eq!(source.offset_for_line_number(1), Some(0));
+        assert_eq!(source.offset_for_line_number(2), Some(4));
+        assert_eq!(source.offset_for_line_number(3), Some(8));
+        assert_eq!(source.offset_for_line_number(99), None);
     }
 }

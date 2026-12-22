@@ -14,7 +14,7 @@ use crate::{Error, NameMap, common::DeviceOrDeltas, variations::DeltaComputer};
 /// Collect the IVS outer (subtable) indices referenced by lig caret data.
 fn collect_caret_subtables(table: &Gdef) -> Result<BTreeSet<u16>, Error> {
     let mut outers = BTreeSet::new();
-    let Some(lig_carets) = table.lig_caret_list().transpose().unwrap() else {
+    let Some(lig_carets) = table.lig_caret_list().transpose()? else {
         return Ok(outers);
     };
     for lig_glyph in lig_carets.lig_glyphs().iter() {
@@ -37,8 +37,7 @@ pub fn print(f: &mut dyn io::Write, table: &Gdef, names: &NameMap) -> Result<(),
         table
             .item_var_store()
             .map(|ivs| ivs.and_then(|ivs| DeltaComputer::new(ivs, Some(&used_subtables))))
-            .transpose()
-            .unwrap()
+            .transpose()?
     } else {
         None
     };
@@ -47,7 +46,7 @@ pub fn print(f: &mut dyn io::Write, table: &Gdef, names: &NameMap) -> Result<(),
     // - realistically, we only care if this has variations? but I think it's simpler
     // if we just always normalize, variations or no.
 
-    let Some(lig_carets) = table.lig_caret_list().transpose().unwrap() else {
+    let Some(lig_carets) = table.lig_caret_list().transpose()? else {
         return Ok(());
     };
 

@@ -82,7 +82,7 @@ fn public_helpers_match_glyphs_ir_source_on_wght_var() {
 
     // Reconstruct names, selection flags, misc metadata, and global metrics
     // using only the public helpers.
-    let default_master = font.default_master();
+    let default_master = font.default_master().unwrap();
     let flags = selection_flags(&font, default_master, None);
     assert_eq!(flags, expected_meta.misc.selection_flags);
     assert!(flags.contains(SelectionFlags::REGULAR));
@@ -239,14 +239,14 @@ value = 1;
 );
 }"#;
     let font = Font::load_from_string(glyphs_src).unwrap();
-    let master_flags = selection_flags(&font, font.default_master(), None);
+    let master_flags = selection_flags(&font, font.default_master().unwrap(), None);
     assert!(master_flags.contains(SelectionFlags::BOLD));
     assert!(master_flags.contains(SelectionFlags::ITALIC));
     assert!(master_flags.contains(SelectionFlags::USE_TYPO_METRICS));
     assert!(!master_flags.contains(SelectionFlags::REGULAR));
 
     let export = &font.instances[0];
-    let export_flags = selection_flags(&font, font.default_master(), Some(export));
+    let export_flags = selection_flags(&font, font.default_master().unwrap(), Some(export));
     assert!(export_flags.contains(SelectionFlags::REGULAR));
     assert!(export_flags.contains(SelectionFlags::WWS));
     assert!(!export_flags.contains(SelectionFlags::BOLD));

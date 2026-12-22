@@ -5,7 +5,7 @@ use fontdrasil::{
     types::GlyphName,
 };
 use fontir::{
-    error::{BadGlyph, Error},
+    error::{BadGlyph, BadGlyphKind, Error},
     ir::{self, AnchorBuilder, GlyphPathBuilder},
 };
 use kurbo::{Affine, BezPath};
@@ -266,9 +266,13 @@ pub fn to_ir_axis(axis: &designspace::Axis) -> Result<fontdrasil::types::Axis, E
     })?;
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#axis-element>
-    let min = UserCoord::new(axis.minimum.unwrap());
+    let min = UserCoord::new(axis.minimum.ok_or_else(|| {
+        Error::InconsistentAxisDefinitions(format!("axis '{tag}' is missing minimum"))
+    })?);
     let default = UserCoord::new(axis.default);
-    let max = UserCoord::new(axis.maximum.unwrap());
+    let max = UserCoord::new(axis.maximum.ok_or_else(|| {
+        Error::InconsistentAxisDefinitions(format!("axis '{tag}' is missing maximum"))
+    })?);
 
     // <https://fonttools.readthedocs.io/en/latest/designspaceLib/xml.html#map-element>
     let converter = if let Some(mappings) = &axis.map {
@@ -337,8 +341,17 @@ pub(crate) fn to_ir_glyph(
             // https://github.com/googlefonts/fontc/issues/1397
             if emit_to_binary {
                 for anchor in norad_glyph.anchors.iter() {
+                    let Some(name) = anchor.name.as_ref() else {
+                        return Err(Error::BadGlyph(BadGlyph::new(
+                            glyph_name.clone(),
+                            BadGlyphKind::FrontendSpecific(format!(
+                                "glyph '{glyph_name}' has an unnamed anchor at ({}, {})",
+                                anchor.x, anchor.y
+                            )),
+                        )));
+                    };
                     anchors.add(
-                        anchor.name.as_ref().unwrap().as_str().into(),
+                        name.as_str().into(),
                         location.clone(),
                         (anchor.x, anchor.y).into(),
                     )?;
@@ -674,5 +687,30 @@ mod tests {
         assert_eq!(anchors.len(), 1);
         assert_eq!(anchors.get(&1), Some(&SmolStr::from("top_2")));
         assert_eq!(anchors.get(&0), None);
+    }
+
+    #[test]
+    fn to_ir_axis_rejects_missing_bounds() {
+        let axis = designspace::Axis {
+            name: "Weight".into(),
+            tag: "wght".into(),
+            minimum: None,
+            default: 400.0,
+            maximum: Some(700.0),
+            ..Default::default()
+        };
+        assert!(matches!(
+            to_ir_axis(&axis),
+            Err(Error::InconsistentAxisDefinitions(_))
+        ));
+        let axis = designspace::Axis {
+            minimum: Some(100.0),
+            maximum: None,
+            ..axis
+        };
+        assert!(matches!(
+            to_ir_axis(&axis),
+            Err(Error::InconsistentAxisDefinitions(_))
+        ));
     }
 }

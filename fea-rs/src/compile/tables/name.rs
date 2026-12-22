@@ -120,16 +120,22 @@ fn parse_win(s: &str) -> String {
         let pos = work.bytes().position(|b| b == b'\\');
         if let Some(pos) = pos {
             out_u16.extend(work[..pos].encode_utf16());
-            let code = &work[pos + 1..pos + 5];
-            let num = u16::from_str_radix(code, 16).unwrap();
-            out_u16.push(num);
-            work = &work[pos + 5..];
+            if let Some(num) = work
+                .get(pos + 1..pos + 5)
+                .and_then(|code| u16::from_str_radix(code, 16).ok())
+            {
+                out_u16.push(num);
+                work = work.get(pos + 5..).unwrap_or("");
+            } else {
+                out_u16.push(b'\\' as u16);
+                work = work.get(pos + 1..).unwrap_or("");
+            }
         } else {
             out_u16.extend(work.encode_utf16());
             break;
         }
     }
-    String::from_utf16(&out_u16).unwrap()
+    String::from_utf16_lossy(&out_u16)
 }
 
 fn parse_mac(s: &str) -> String {
@@ -139,10 +145,16 @@ fn parse_mac(s: &str) -> String {
         let pos = work.bytes().position(|b| b == b'\\');
         if let Some(pos) = pos {
             out.push_str(&work[..pos]);
-            let code = &work[pos + 1..pos + 3];
-            let num = u8::from_str_radix(code, 16).unwrap();
-            out.push(mac_roman_to_char(num));
-            work = &work[pos + 3..];
+            if let Some(num) = work
+                .get(pos + 1..pos + 3)
+                .and_then(|code| u8::from_str_radix(code, 16).ok())
+            {
+                out.push(mac_roman_to_char(num));
+                work = work.get(pos + 3..).unwrap_or("");
+            } else {
+                out.push('\\');
+                work = work.get(pos + 1..).unwrap_or("");
+            }
         } else {
             out.push_str(work);
             break;
@@ -207,6 +219,15 @@ mod tests {
     fn parse_win_str() {
         let inp = "Square Cyrilic \\0430lternates";
         assert_eq!(parse_win(inp), "Square Cyrilic \u{0430}lternates");
+    }
+
+    #[test]
+    fn parse_win_and_mac_malformed_no_panic() {
+        assert_eq!(parse_win("bad\\D800"), "bad\u{FFFD}");
+        assert_eq!(parse_win("short\\12"), "short\\12");
+        assert_eq!(parse_win("hex\\ZZZZ"), "hex\\ZZZZ");
+        assert_eq!(parse_mac("short\\1"), "short\\1");
+        assert_eq!(parse_mac("hex\\ZZ"), "hex\\ZZ");
     }
 
     #[test]

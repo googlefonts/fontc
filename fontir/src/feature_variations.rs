@@ -8,6 +8,7 @@ use std::{
     ops::{BitOr, BitOrAssign},
 };
 
+use crate::error::Error;
 use crate::ir::StaticMetadata;
 use fontdrasil::{coords::NormalizedCoord, types::GlyphName};
 use indexmap::IndexMap;
@@ -45,7 +46,7 @@ impl NBox {
         self.0.insert(axis, (min, max));
     }
 
-    pub fn to_condition_set(&self, static_meta: &StaticMetadata) -> ConditionSet {
+    pub fn to_condition_set(&self, static_meta: &StaticMetadata) -> Result<ConditionSet, Error> {
         let conditions = self
             .0
             .iter()
@@ -61,11 +62,22 @@ impl NBox {
                 let axis_min = axis.min.to_normalized(&axis.converter).to_f2dot14();
                 let axis_max = axis.max.to_normalized(&axis.converter).to_f2dot14();
 
-                ((min, max) != (axis_min, axis_max))
-                    .then(|| ConditionFormat1::new(axis_index.try_into().unwrap(), min, max).into())
+                if (min, max) == (axis_min, axis_max) {
+                    return None;
+                }
+                let axis_index_u16 = match u16::try_from(axis_index) {
+                    Ok(idx) => idx,
+                    Err(_) => {
+                        return Some(Err(Error::InvalidEntry(
+                            "axis index",
+                            format!("axis index {axis_index} for '{tag}' exceeds u16::MAX"),
+                        )));
+                    }
+                };
+                Some(Ok(ConditionFormat1::new(axis_index_u16, min, max).into()))
             })
-            .collect();
-        ConditionSet::new(conditions)
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(ConditionSet::new(conditions))
     }
 
     /// Remove any axes that have default values.

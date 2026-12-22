@@ -49,9 +49,12 @@ impl CodePageRange {
             .find_map(|(page, bit)| if *page == val { Some(*bit) } else { None })
     }
 
-    pub(crate) fn add_code_page(&mut self, page: u16) {
-        let bit = Self::bit_for_code_page(page).unwrap();
-        set_bit_impl(&mut self.0, bit)
+    pub(crate) fn add_code_page(&mut self, page: u16) -> bool {
+        let Some(bit) = Self::bit_for_code_page(page) else {
+            return false;
+        };
+        set_bit_impl(&mut self.0, bit);
+        true
     }
 }
 
@@ -135,3 +138,15 @@ static CODEPAGE_TO_BIT: &[(u16, u8)] = &[
     (1258, 8),
     (1361, 21),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_code_page_returns_false() {
+        let mut range = CodePageRange::default();
+        assert!(!range.add_code_page(9999));
+        assert!(range.add_code_page(1252));
+    }
+}

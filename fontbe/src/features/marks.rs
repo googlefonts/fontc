@@ -308,7 +308,7 @@ impl<'a> MarkLookupBuilder<'a> {
     fn build(&self) -> Result<FeaRsMarks, Error> {
         let mark_base_groups = self.make_mark_to_base_groups();
         let mark_mark_groups = self.make_mark_to_mark_groups();
-        let mark_lig_groups = self.make_mark_to_liga_groups();
+        let mark_lig_groups = self.make_mark_to_liga_groups()?;
 
         let (abvm_glyphs, non_abvm_glyphs) = self.split_mark_and_abvm_blwm_glyphs()?;
 
@@ -539,7 +539,7 @@ impl<'a> MarkLookupBuilder<'a> {
         result
     }
 
-    fn make_mark_to_liga_groups(&self) -> BTreeMap<GroupName, MarkGroup<'_>> {
+    fn make_mark_to_liga_groups(&self) -> Result<BTreeMap<GroupName, MarkGroup<'_>>, Error> {
         let mut groups = BTreeMap::<_, MarkGroup>::new();
         let mut liga_anchor_groups = HashSet::new();
 
@@ -566,11 +566,21 @@ impl<'a> MarkLookupBuilder<'a> {
                 let AnchorKind::Ligature { group_name, index } = &anchor.kind else {
                     continue;
                 };
+                let component_idx = index.checked_sub(1).ok_or_else(|| Error::OutOfBounds {
+                    what: format!("ligature anchor index for '{group_name}'"),
+                    value: index.to_string(),
+                })?;
                 liga_anchor_groups.insert(group_name);
                 let component_anchors = component_groups
                     .entry(group_name.clone())
                     .or_insert_with(|| vec![None; max_index]);
-                component_anchors[*index - 1] = Some(*anchor);
+                let slot = component_anchors
+                    .get_mut(component_idx)
+                    .ok_or_else(|| Error::OutOfBounds {
+                        what: format!("ligature anchor index for '{group_name}'"),
+                        value: index.to_string(),
+                    })?;
+                *slot = Some(*anchor);
             }
 
             for (group_name, anchors) in component_groups.drain() {
@@ -599,7 +609,7 @@ impl<'a> MarkLookupBuilder<'a> {
                 }
             }
         }
-        groups
+        Ok(groups)
     }
 
     //https://github.com/googlefonts/ufo2ft/blob/98e8916a86/Lib/ufo2ft/featureWriters/cursFeatureWriter.py#L40
