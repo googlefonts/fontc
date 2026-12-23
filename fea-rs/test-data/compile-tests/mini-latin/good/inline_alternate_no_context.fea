@@ -1,0 +1,8 @@
+feature calt {
+    ignore sub a' period;
+    sub a' from [x y];
+} calt;
+
+feature aalt {
+    sub b' from [x y];
+} aalt;

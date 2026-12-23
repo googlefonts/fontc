@@ -1,0 +1,7 @@
+@target = [a];
+@alternates = [x y];
+
+feature calt {
+    sub @target' comma from @alternates;
+    sub a' period from [y x];
+} calt;
