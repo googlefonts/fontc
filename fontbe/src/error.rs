@@ -1,6 +1,13 @@
-use std::{fmt::Display, io, path::PathBuf};
+use std::{
+    fmt::{self, Display},
+    io,
+    path::PathBuf,
+};
 
-use fea_rs::compile::error::{CompilerError, GlyphOrderError};
+use fea_rs::compile::{
+    MergeError,
+    error::{CompilerError, GlyphOrderError},
+};
 use fontdrasil::{
     coords::NormalizedLocation,
     types::GlyphName,
@@ -31,7 +38,17 @@ pub enum Error {
     #[error(transparent)]
     FontIrError(#[from] fontir::error::Error),
     #[error("failed to merge the masters' features: {0}")]
-    FeaMergeError(#[from] fea_rs::compile::MergeError),
+    FeaMergeError(#[from] MergeError),
+    #[error(
+        "failed to merge the masters' features: {error}{}",
+        display_master_sources(.master_sources)
+    )]
+    FeaMergeErrorWithSources {
+        #[source]
+        error: MergeError,
+        /// Master indices paired with the feature source used to compile them.
+        master_sources: Vec<(usize, String)>,
+    },
     #[error(
         "the masters have {0} distinct feature files but none belongs to the default master; \
          merging needs the default master's features"
@@ -143,6 +160,16 @@ pub enum Error {
     },
     #[error("Missing axis '{axis}' in variation region for '{glyph}'")]
     MissingRegionAxis { glyph: GlyphName, axis: Tag },
+}
+
+fn display_master_sources(sources: &[(usize, String)]) -> impl Display + '_ {
+    fmt::from_fn(move |f| {
+        for (index, source) in sources {
+            let default = if *index == 0 { " (default)" } else { "" };
+            write!(f, "\n  master {index}{default} feature source: {source}")?;
+        }
+        Ok(())
+    })
 }
 
 /// Why a name record cannot be written
