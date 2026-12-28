@@ -1,0 +1,5 @@
+error: glyphs predicate value 'nil' is only supported with '==' or '!='
+in ./test-data/compile-tests/mini-latin/bad/glyphs_predicate_nil_op.fea at 1:22
+  | 
+1 | @x = [ $[unicode like nil] ];
+  |                       ^^^

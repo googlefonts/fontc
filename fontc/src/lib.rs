@@ -8667,4 +8667,195 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn glyphs_predicate_metadata_and_boolean_expressions() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("PredicateTest.glyphs");
+        fs::write(
+            &path,
+            r#"{
+.appVersion = "3200";
+.formatVersion = 3;
+familyName = PredicateTest;
+unitsPerEm = 1000;
+fontMaster = (
+{
+id = m01;
+name = Regular;
+ascender = 800;
+capHeight = 700;
+descender = -200;
+xHeight = 500;
+}
+);
+glyphs = (
+{
+glyphname = .notdef;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = A;
+unicode = 65;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = AE;
+unicode = 198;
+layers = (
+{
+layerId = m01;
+width = 800;
+}
+);
+},
+{
+glyphname = AE.alt;
+layers = (
+{
+layerId = m01;
+width = 800;
+}
+);
+},
+{
+glyphname = C;
+unicode = 67;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = a;
+unicode = 97;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = zero;
+unicode = 48;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = space;
+unicode = 32;
+layers = (
+{
+layerId = m01;
+width = 250;
+}
+);
+}
+);
+classes = (
+{
+name = nums;
+code = "$[category like 'Number']";
+},
+{
+name = spaces;
+code = "$[subCategory like 'Space']";
+},
+{
+name = short;
+code = "$[category like \"Letter\" && case==upper && unicode != nil && (name beginswith \"AE\" OR name beginswith \"C\" OR name beginswith \"E\" OR name beginswith \"T\" OR name beginswith \"X\")]";
+},
+{
+name = not_upper_letters;
+code = "$[category like \"Letter\" && not case == upper]";
+}
+);
+features = (
+{
+tag = ss01;
+code = "sub @nums by a;";
+},
+{
+tag = ss02;
+code = "sub @spaces by a;";
+},
+{
+tag = ss03;
+code = "sub @short by a;";
+},
+{
+tag = ss04;
+code = "sub @not_upper_letters by a;";
+}
+);
+}
+"#,
+        )
+        .unwrap();
+
+        let compiled = TestCompile::compile_source(path.to_str().unwrap());
+        let font = compiled.font();
+        let gsub = font.gsub().unwrap();
+        let feature_list = gsub.feature_list().unwrap();
+        let lookup_list = gsub.lookup_list().unwrap();
+        let order = compiled.fe_context.glyph_order.get();
+
+        let input_glyphs = |tag: &[u8; 4]| -> Vec<String> {
+            let record = feature_list
+                .feature_records()
+                .iter()
+                .find(|r| r.feature_tag() == Tag::new(tag))
+                .unwrap_or_else(|| panic!("missing feature {}", Tag::new(tag)));
+            let feature = record.feature(feature_list.offset_data()).unwrap();
+            let mut names = Vec::new();
+            for lookup_idx in feature.lookup_list_indices() {
+                let lookup = lookup_list
+                    .lookups()
+                    .get(lookup_idx.get() as usize)
+                    .unwrap();
+                let SubstitutionLookup::Single(single) = lookup else {
+                    panic!("expected SingleSubst for {}", Tag::new(tag));
+                };
+                for subtable in single.subtables().iter() {
+                    let coverage = match subtable.unwrap() {
+                        SingleSubst::Format1(f) => f.coverage().unwrap(),
+                        SingleSubst::Format2(f) => f.coverage().unwrap(),
+                        _ => panic!("unexpected SingleSubst format for {}", Tag::new(tag)),
+                    };
+                    for gid in coverage.iter() {
+                        names.push(
+                            order
+                                .glyph_name(gid.to_u32() as usize)
+                                .unwrap()
+                                .as_str()
+                                .to_string(),
+                        );
+                    }
+                }
+            }
+            names
+        };
+
+        assert_eq!(input_glyphs(b"ss01"), vec!["zero"]);
+        assert_eq!(input_glyphs(b"ss02"), vec!["space"]);
+        assert_eq!(input_glyphs(b"ss03"), vec!["AE", "C"]);
+        assert_eq!(input_glyphs(b"ss04"), vec!["a"]);
+    }
 }

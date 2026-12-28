@@ -13,7 +13,7 @@ use std::str::FromStr;
 use std::sync::{LazyLock, Mutex};
 use std::{fs, io, path};
 
-use crate::glyphdata::{Category, GlyphData, Subcategory};
+use crate::glyphdata::{Case, Category, GlyphData, Subcategory};
 use ascii_plist_derive::FromPlist;
 use fontdrasil::types::WidthClass;
 use indexmap::{IndexMap, IndexSet};
@@ -378,6 +378,7 @@ pub struct Glyph {
     pub right_kern: Option<SmolStr>,
     pub category: Option<Category>,
     pub sub_category: Option<Subcategory>,
+    pub case: Option<Case>,
     pub production_name: Option<SmolStr>,
     /// If this is a smart component, these are the axe names -> user coords
     pub smart_component_axes: BTreeMap<SmolStr, RangeInclusive<i64>>,
@@ -416,6 +417,7 @@ impl Glyph {
             right_kern,
             category,
             sub_category,
+            case,
             smart_component_axes,
         } = self;
         std::mem::swap(layers, &mut other.layers);
@@ -424,6 +426,7 @@ impl Glyph {
         std::mem::swap(right_kern, &mut other.right_kern);
         std::mem::swap(category, &mut other.category);
         std::mem::swap(sub_category, &mut other.sub_category);
+        std::mem::swap(case, &mut other.case);
         std::mem::swap(smart_component_axes, &mut other.smart_component_axes);
     }
 }
@@ -1795,6 +1798,7 @@ struct RawGlyph {
     unicode: Option<RawCodepoints>,
     category: Option<SmolStr>,
     sub_category: Option<SmolStr>,
+    case: Option<SmolStr>,
     #[fromplist(alt_name = "production")]
     production_name: Option<SmolStr>,
     parts_settings: Vec<RawPartSetting>,
@@ -3893,6 +3897,7 @@ impl RawGlyph {
 
         let mut category = parse_category(self.category.as_deref(), &self.glyphname);
         let mut sub_category = parse_category(self.sub_category.as_deref(), &self.glyphname);
+        let mut case = parse_category(self.case.as_deref(), &self.glyphname);
         let mut production_name = self.production_name;
 
         // Whether the source explicitly set a non-empty category/subCategory. A value that
@@ -3905,6 +3910,7 @@ impl RawGlyph {
         // https://github.com/googlefonts/fontc/issues/2055
         let category_was_set = self.category.as_deref().is_some_and(|s| !s.is_empty());
         let sub_category_was_set = self.sub_category.as_deref().is_some_and(|s| !s.is_empty());
+        let case_was_set = self.case.as_deref().is_some_and(|s| !s.is_empty());
 
         let codepoints = self
             .unicode
@@ -3912,7 +3918,10 @@ impl RawGlyph {
             .map(|RawCodepoints(s)| parse_codepoint_str(&s, format_version.codepoint_radix()))
             .unwrap_or_default();
 
-        if (category.is_none() || sub_category.is_none() || production_name.is_none())
+        if (category.is_none()
+            || sub_category.is_none()
+            || case.is_none()
+            || production_name.is_none())
             && let Some(result) = glyph_data.query(&self.glyphname, Some(&codepoints))
         {
             // Only fall back to the looked-up value for fields the source left unset;
@@ -3922,6 +3931,9 @@ impl RawGlyph {
             }
             if !sub_category_was_set {
                 sub_category = sub_category.or(result.subcategory);
+            }
+            if !case_was_set {
+                case = case.or(result.case);
             }
             production_name = production_name.or(result.production_name.map(Into::into));
         }
@@ -3942,6 +3954,7 @@ impl RawGlyph {
             unicode: codepoints,
             category,
             sub_category,
+            case,
             production_name,
             smart_component_axes: part_settings,
         })
@@ -9003,6 +9016,7 @@ unitsPerEm = 1000;
             QueryResult {
                 category: Category::Mark,
                 subcategory: Some(Subcategory::Nonspacing),
+                case: Some(Case::Minor),
                 codepoint: None,
                 script: None,
                 production_name: Some(ProductionName::from("uniE000")),
@@ -9013,6 +9027,7 @@ unitsPerEm = 1000;
         let glyph = font.glyphs.get("custom").unwrap();
         assert_eq!(glyph.category, Some(Category::Mark));
         assert_eq!(glyph.sub_category, Some(Subcategory::Nonspacing));
+        assert_eq!(glyph.case, Some(Case::Minor));
         assert_eq!(glyph.production_name.as_deref(), Some("uniE000"));
     }
 }

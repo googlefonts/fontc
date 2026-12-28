@@ -1,0 +1,11 @@
+error: empty parenthesized predicate
+in ./test-data/parse-tests/bad/glyphsapp_predicate_parens_bad.fea at 1:13
+  | 
+1 | @empty = [$[()]];
+  |              ^
+
+error: Expected ) found ]
+in ./test-data/parse-tests/bad/glyphsapp_predicate_parens_bad.fea at 2:27
+  | 
+2 | @unclosed = [$[(name == "x"]];
+  |                            ^

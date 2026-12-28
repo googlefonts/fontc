@@ -434,7 +434,10 @@ ast_enum!(GlyphsAppNumberValue {
 // Glyphs.app glyph predicates: https://glyphsapp.com/learn/tokens#glyph-predicates
 ast_node!(GlyphsAppPredicate, Kind::GlyphsPredicateNode);
 ast_node!(GlyphsAppPredicateClause, Kind::GlyphsPredicateClauseNode);
+ast_node!(GlyphsAppPredicateNot, Kind::GlyphsPredicateNotNode);
+ast_node!(GlyphsAppPredicateGroup, Kind::GlyphsPredicateGroupNode);
 ast_token!(GlyphsAppPredicateAttr, Kind::GlyphsPredicateAttr);
+ast_token!(GlyphsAppPredicateNotOp, Kind::GlyphsPredicateNot);
 ast_token!(GlyphsAppPredicateAnd, Kind::GlyphsPredicateAnd);
 ast_token!(GlyphsAppPredicateOr, Kind::GlyphsPredicateOr);
 
@@ -1913,14 +1916,68 @@ impl GlyphsAppNumberExpr {
     }
 }
 
-impl GlyphsAppPredicate {
-    pub(crate) fn clauses(&self) -> impl Iterator<Item = GlyphsAppPredicateClause> + '_ {
-        self.iter().filter_map(GlyphsAppPredicateClause::cast)
-    }
+ast_enum!(GlyphsAppPredicateTerm {
+    Clause(GlyphsAppPredicateClause),
+    Not(GlyphsAppPredicateNot),
+    Group(GlyphsAppPredicateGroup),
+});
 
-    pub(crate) fn connectives(&self) -> impl Iterator<Item = GlyphsAppPredicateConnective> + '_ {
-        self.iter().filter_map(GlyphsAppPredicateConnective::cast)
+ast_enum!(GlyphsAppPredicateItem {
+    Clause(GlyphsAppPredicateClause),
+    Not(GlyphsAppPredicateNot),
+    Group(GlyphsAppPredicateGroup),
+    And(GlyphsAppPredicateAnd),
+    Or(GlyphsAppPredicateOr),
+});
+
+impl GlyphsAppPredicate {
+    /// Split the expression into top-level `OR` branches, each holding an `AND` chain.
+    pub(crate) fn or_groups(&self) -> Vec<Vec<GlyphsAppPredicateTerm>> {
+        split_predicate_or_groups(self.iter())
     }
+}
+
+impl GlyphsAppPredicateNot {
+    pub(crate) fn term(&self) -> GlyphsAppPredicateTerm {
+        self.iter().find_map(GlyphsAppPredicateTerm::cast).unwrap()
+    }
+}
+
+impl GlyphsAppPredicateGroup {
+    /// Split the parenthesized expression into `OR` branches, each holding an `AND` chain.
+    pub(crate) fn or_groups(&self) -> Vec<Vec<GlyphsAppPredicateTerm>> {
+        split_predicate_or_groups(self.iter())
+    }
+}
+
+fn split_predicate_or_groups<'a>(
+    items: impl Iterator<Item = &'a NodeOrToken>,
+) -> Vec<Vec<GlyphsAppPredicateTerm>> {
+    let mut or_groups = Vec::new();
+    let mut current_and = Vec::new();
+    for item in items.filter_map(GlyphsAppPredicateItem::cast) {
+        match item {
+            GlyphsAppPredicateItem::Clause(clause) => {
+                current_and.push(GlyphsAppPredicateTerm::Clause(clause));
+            }
+            GlyphsAppPredicateItem::Not(not) => {
+                current_and.push(GlyphsAppPredicateTerm::Not(not));
+            }
+            GlyphsAppPredicateItem::Group(group) => {
+                current_and.push(GlyphsAppPredicateTerm::Group(group));
+            }
+            GlyphsAppPredicateItem::And(_) => (),
+            GlyphsAppPredicateItem::Or(_) => {
+                if !current_and.is_empty() {
+                    or_groups.push(std::mem::take(&mut current_and));
+                }
+            }
+        }
+    }
+    if !current_and.is_empty() {
+        or_groups.push(current_and);
+    }
+    or_groups
 }
 
 impl GlyphsAppPredicateClause {

@@ -17,6 +17,7 @@ pub use error::{BinaryBuildError, DuplicateFeatureVariations};
 pub use feature_writer::{
     FeatureBuilder, FeatureProvider, InsertionPoint, NopFeatureProvider, PendingLookup,
 };
+pub use glyphsapp_syntax_ext::GlyphPredicateInfo;
 pub use language_system::LanguageSystem;
 pub use lookups::{FeatureKey, LookupId};
 pub use merge::{MergeError, merge};

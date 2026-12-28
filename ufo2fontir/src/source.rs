@@ -1519,6 +1519,26 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         }
         static_metadata.variations = variations;
 
+        let glyph_data = glyphs_reader::glyphdata::GlyphData::new(None);
+        static_metadata.glyph_predicate_info = self
+            .glyph_names
+            .iter()
+            .filter_map(|name| {
+                let result = glyph_data.query(name.as_str(), None)?;
+                Some((
+                    name.clone(),
+                    fontir::ir::GlyphPredicateMetadata {
+                        category: Some(smol_str::SmolStr::new(result.category.to_string())),
+                        sub_category: result
+                            .subcategory
+                            .map(|s| smol_str::SmolStr::new(s.to_string())),
+                        case: result.case.map(|c| smol_str::SmolStr::new(c.to_string())),
+                        unicode: result.codepoint,
+                    },
+                ))
+            })
+            .collect();
+
         context.preliminary_glyph_order.set(glyph_order);
         context.static_metadata.set(static_metadata);
         context

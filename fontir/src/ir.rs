@@ -44,8 +44,9 @@ pub use feature_writers::{
 pub use path_builder::GlyphPathBuilder;
 pub use static_metadata::{
     AxisMapping, AxisValueLabel, Condition, ConditionSet, FilterScope, GdefCategories,
-    MetaTableValues, MiscMetadata, NameKey, NamedInstance, Panose, PostscriptNames,
-    PreliminaryGdefCategories, Rule, StatAxis, StaticMetadata, Substitution, VariableFeature,
+    GlyphPredicateMetadata, MetaTableValues, MiscMetadata, NameKey, NamedInstance, Panose,
+    PostscriptNames, PreliminaryGdefCategories, Rule, StatAxis, StaticMetadata, Substitution,
+    VariableFeature,
 };
 
 /// A blank vendor ID, which the OS/2 spec allows when there is no vendor.

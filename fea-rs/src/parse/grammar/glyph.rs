@@ -171,22 +171,8 @@ pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> b
         assert!(parser.eat(Kind::Dollar));
         assert!(parser.eat(Kind::LSquare));
 
-        if !eat_glyphs_predicate_clause(parser, recovery) {
+        if !eat_glyphs_predicate_expr(parser, recovery, TokenSet::new(&[Kind::RSquare])) {
             parser.eat_until(recovery);
-            parser.expect_recover(Kind::RSquare, recovery);
-            return;
-        }
-
-        while !parser.matches(0, Kind::RSquare) && !parser.at_eof() {
-            if !eat_glyphs_predicate_connective(parser) {
-                parser.err("expected predicate connective or ']'");
-                parser.eat_until(recovery);
-                break;
-            }
-            if !eat_glyphs_predicate_clause(parser, recovery) {
-                parser.eat_until(recovery);
-                break;
-            }
         }
 
         parser.expect_recover(Kind::RSquare, recovery);
@@ -194,25 +180,60 @@ pub(crate) fn eat_glyphs_predicate(parser: &mut Parser, recovery: TokenSet) -> b
     true
 }
 
-fn eat_glyphs_predicate_clause(parser: &mut Parser, recovery: TokenSet) -> bool {
-    if parser.matches(0, Kind::LParen) {
-        parser.err_recover(
-            "parenthesized predicates are not yet supported (see fontc#2052)",
-            recovery,
-        );
-        return false;
-    }
-    // A `not` word or a `!` (Bang) at the head of a clause is negation, deferred
-    // to #2052. Both `! name` and `!name` begin with a Bang (because `!` delimits
-    // idents), so the single Bang check covers both spellings.
-    if parser.current_token_text().eq_ignore_ascii_case("not") || parser.matches(0, Kind::Bang) {
-        parser.err_recover(
-            "negation (not/!) is not yet supported in predicates (see fontc#2052)",
-            recovery,
-        );
+fn eat_glyphs_predicate_expr(parser: &mut Parser, recovery: TokenSet, stop: TokenSet) -> bool {
+    let term_recovery = recovery.union(stop);
+    if !eat_glyphs_predicate_term(parser, term_recovery) {
         return false;
     }
 
+    while !parser.matches(0, stop) && !parser.at_eof() {
+        if !eat_glyphs_predicate_connective(parser) {
+            let expected = if stop.contains(Kind::RParen) {
+                "expected predicate connective or ')'"
+            } else {
+                "expected predicate connective or ']'"
+            };
+            parser.err(expected);
+            parser.eat_until(term_recovery);
+            break;
+        }
+        if !eat_glyphs_predicate_term(parser, term_recovery) {
+            parser.eat_until(term_recovery);
+            break;
+        }
+    }
+    true
+}
+
+fn eat_glyphs_predicate_term(parser: &mut Parser, recovery: TokenSet) -> bool {
+    if parser.current_token_text().eq_ignore_ascii_case("not") || parser.matches(0, Kind::Bang) {
+        return parser.in_node(AstKind::GlyphsPredicateNotNode, |parser| {
+            parser.eat_remap(parser.nth(0).kind, AstKind::GlyphsPredicateNot);
+            eat_glyphs_predicate_term(parser, recovery)
+        });
+    }
+
+    if parser.matches(0, Kind::LParen) {
+        return parser.in_node(AstKind::GlyphsPredicateGroupNode, |parser| {
+            assert!(parser.eat(Kind::LParen));
+            if parser.matches(0, Kind::RParen) {
+                parser.err("empty parenthesized predicate");
+                parser.eat(Kind::RParen);
+                return false;
+            }
+            let stop = TokenSet::new(&[Kind::RParen, Kind::RSquare]);
+            let ok = eat_glyphs_predicate_expr(parser, recovery.add(Kind::RParen), stop);
+            if !ok {
+                parser.eat_until(stop);
+            }
+            parser.expect_recover(Kind::RParen, recovery)
+        });
+    }
+
+    eat_glyphs_predicate_clause(parser, recovery)
+}
+
+fn eat_glyphs_predicate_clause(parser: &mut Parser, recovery: TokenSet) -> bool {
     parser.in_node(AstKind::GlyphsPredicateClauseNode, |parser| {
         expect_glyphs_predicate_attr(parser)
             && expect_glyphs_predicate_op(parser, recovery)

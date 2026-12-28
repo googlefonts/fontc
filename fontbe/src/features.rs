@@ -363,6 +363,42 @@ impl VariationInfo for FeaVariationInfo<'_> {
     }
 }
 
+fn glyph_predicate_info(
+    static_metadata: &StaticMetadata,
+    glyph_order: &GlyphOrder,
+) -> Option<Arc<HashMap<GlyphId16, fea_rs::compile::GlyphPredicateInfo>>> {
+    if static_metadata.glyph_predicate_info.is_empty() {
+        return None;
+    }
+    let map: HashMap<GlyphId16, fea_rs::compile::GlyphPredicateInfo> = glyph_order
+        .iter()
+        .filter_map(|(gid, name)| {
+            let meta = static_metadata.glyph_predicate_info.get(name)?;
+            Some((
+                gid,
+                fea_rs::compile::GlyphPredicateInfo {
+                    category: meta.category.clone(),
+                    sub_category: meta.sub_category.clone(),
+                    case: meta.case.clone(),
+                    unicode: meta.unicode,
+                },
+            ))
+        })
+        .collect();
+    (!map.is_empty()).then(|| Arc::new(map))
+}
+
+fn opts_with_predicate_info(
+    mut opts: Opts,
+    static_metadata: &StaticMetadata,
+    glyph_order: &GlyphOrder,
+) -> Opts {
+    if let Some(info) = glyph_predicate_info(static_metadata, glyph_order) {
+        opts = opts.with_glyph_predicate_info(info);
+    }
+    opts
+}
+
 impl FeatureCompilationWork {
     pub fn create() -> Box<BeWork> {
         Box::new(FeatureCompilationWork {})
@@ -383,12 +419,17 @@ impl FeatureCompilationWork {
         let feature_writer =
             self.feature_writer(static_metadata, glyph_order, kerns, marks, plan)?;
         // we've already validated the AST, so we only need to compile
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_debg(compile_debg),
+            static_metadata,
+            glyph_order,
+        );
         match fea_rs::compile::compile(
             &ast.ast,
             &marks.glyphmap,
             Some(&var_info),
             Some(&feature_writer),
-            Opts::new().compile_debg(compile_debg),
+            opts,
         ) {
             Ok((result, warnings)) => {
                 log_fea_warnings("compilation", &warnings);
@@ -419,7 +460,11 @@ impl FeatureCompilationWork {
         plan: &FeatureGenerationPlan,
         compile_debg: bool,
     ) -> Result<Compilation, Error> {
-        let opts = Opts::new().compile_debg(compile_debg);
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_debg(compile_debg),
+            static_metadata,
+            glyph_order,
+        );
         let masters = master_compilations(features, asts, static_metadata, &marks.glyphmap, &opts)?;
         let var_info = FeaVariationInfo::new(static_metadata);
         let merged = fea_rs::compile::merge(masters, &var_info)?;
@@ -604,12 +649,17 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
         self.validate(&ast, &glyph_map, &static_metadata)?;
         let var_info = FeaVariationInfo::new(&static_metadata);
 
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_gpos(false),
+            &static_metadata,
+            &glyph_order,
+        );
         let (compilation, _) = fea_rs::compile::compile::<_, NopFeatureProvider>(
             &ast,
             &glyph_map,
             Some(&var_info),
             None,
-            Opts::new().compile_gpos(false),
+            opts,
         )
         .map_err(|err| {
             Error::FeaCompileError(fea_rs::compile::error::CompilerError::CompilationFail(err))

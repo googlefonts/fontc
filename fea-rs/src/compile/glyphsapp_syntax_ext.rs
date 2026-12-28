@@ -2,6 +2,7 @@
 
 mod predicate;
 
+pub use predicate::GlyphPredicateInfo;
 pub(crate) use predicate::evaluate_predicate;
 
 use std::{

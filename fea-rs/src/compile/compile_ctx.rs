@@ -2185,6 +2185,7 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
     ) {
         // the cached reverse map is keyed by GlyphId16, so iteration is in the
         // GID order that `evaluate_predicate` requires.
+        let metadata = self.opts.glyph_predicate_info.as_deref();
         out.extend(super::glyphsapp_syntax_ext::evaluate_predicate(
             predicate,
             self.reverse_glyph_map
@@ -2193,6 +2194,7 @@ impl<'a, F: FeatureProvider, V: VariationInfo> CompilationCtx<'a, F, V> {
                     GlyphIdent::Name(name) => Some((*id, name.as_str())),
                     GlyphIdent::Cid(_) => None,
                 }),
+            |id| metadata.and_then(|map| map.get(&id)),
         ));
     }
 

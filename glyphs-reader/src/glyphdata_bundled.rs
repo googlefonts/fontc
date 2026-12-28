@@ -7,7 +7,7 @@ use std::{
 
 use smol_str::SmolStr;
 
-use crate::glyphdata::{Category, ProductionName, QueryResult, Script, Subcategory};
+use crate::glyphdata::{Case, Category, ProductionName, QueryResult, Script, Subcategory};
 
 type U24 = usize;
 
@@ -79,6 +79,7 @@ const CODEPOINTS: ArrayOf<U24> = ArrayOf::new(include_bytes!("../resources/codep
 const CATEGORIES: ArrayOf<Category> = ArrayOf::new(include_bytes!("../resources/categories.dat"));
 const SUBCATEGORIES: ArrayOf<Option<Subcategory>> =
     ArrayOf::new(include_bytes!("../resources/subcategories.dat"));
+const CASES: ArrayOf<Option<Case>> = ArrayOf::new(include_bytes!("../resources/cases.dat"));
 const SCRIPTS: ArrayOf<Option<Script>> = ArrayOf::new(include_bytes!("../resources/scripts.dat"));
 
 fn offset(offsets: &ArrayOf<U24>, target: &[u8], idx: usize) -> usize {
@@ -181,6 +182,9 @@ pub(crate) fn get(i: usize) -> Option<QueryResult> {
     let subcategory = SUBCATEGORIES
         .get(i)
         .unwrap_or_else(|| panic!("We have names[{i}] but not subcategory[{i}] ?!"));
+    let case = CASES
+        .get(i)
+        .unwrap_or_else(|| panic!("We have names[{i}] but not cases[{i}] ?!"));
     let codepoint = CODEPOINTS
         .get(i)
         .unwrap_or_else(|| panic!("We have names[{i}] but not codepoints[{i}] ?!"));
@@ -200,6 +204,7 @@ pub(crate) fn get(i: usize) -> Option<QueryResult> {
     Some(QueryResult {
         category,
         subcategory,
+        case,
         codepoint,
         script,
         production_name,
@@ -231,8 +236,8 @@ mod tests {
     fn bundled_lengths() {
         let num_names = NAME_OFFSETS.len();
         assert_eq!(
-            (num_names, num_names),
-            (CATEGORIES.len(), SUBCATEGORIES.len())
+            (num_names, num_names, num_names),
+            (CATEGORIES.len(), SUBCATEGORIES.len(), CASES.len())
         )
     }
 
@@ -244,6 +249,7 @@ mod tests {
                 QueryResult {
                     category: Category::Symbol,
                     subcategory: Some(Subcategory::Emoji),
+                    case: None,
                     codepoint: Some(0x1F63C),
                     script: None,
                     production_name: Some("u1F63C".into()),
@@ -277,6 +283,7 @@ mod tests {
                 QueryResult {
                     category: Category::Punctuation,
                     subcategory: Some(Subcategory::Quote),
+                    case: None,
                     codepoint: Some(0x2E42),
                     script: None,
                     production_name: Some("uni2E42".into()),
@@ -294,6 +301,7 @@ mod tests {
                 QueryResult {
                     category: Category::Symbol,
                     subcategory: Some(Subcategory::Format),
+                    case: None,
                     codepoint: Some(0xE007E),
                     script: None,
                     production_name: Some("uE007E".into()),
@@ -317,6 +325,7 @@ mod tests {
                 QueryResult {
                     category: Category::Separator,
                     subcategory: None,
+                    case: None,
                     codepoint: None,
                     script: None,
                     production_name: Some(".null".into()),
@@ -347,6 +356,7 @@ mod tests {
                 QueryResult {
                     category: Category::Symbol,
                     subcategory: Some(Subcategory::Emoji),
+                    case: None,
                     codepoint: None,
                     script: None,
                     production_name: Some("u1F1E61F1E9".into()),

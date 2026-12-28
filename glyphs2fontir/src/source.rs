@@ -1209,6 +1209,23 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         generated_glyphs.sort();
         glyph_order.extend(generated_glyphs);
 
+        static_metadata.glyph_predicate_info = font
+            .glyphs
+            .values()
+            .filter(|g| g.export)
+            .map(|g| {
+                (
+                    GlyphName::from(g.name.as_str()),
+                    ir::GlyphPredicateMetadata {
+                        category: g.category.map(|c| SmolStr::new(c.to_string())),
+                        sub_category: g.sub_category.map(|s| SmolStr::new(s.to_string())),
+                        case: g.case.map(|c| SmolStr::new(c.to_string())),
+                        unicode: g.unicode.first().copied(),
+                    },
+                )
+            })
+            .collect();
+
         context.static_metadata.set(static_metadata);
         context.preliminary_glyph_order.set(glyph_order);
         context
