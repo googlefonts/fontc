@@ -363,6 +363,28 @@ impl<'a> ExportStyle<'a> {
     }
 }
 
+/// Glyphs name property keys derived from the family name that are skipped when
+/// a family name override is supplied so `NameBuilder` regenerates them.
+const FAMILY_DERIVED_NAME_KEYS: [&str; 5] = [
+    "postscriptFontName",
+    "preferredFamilyNames",
+    "uniqueID",
+    "variationsPostScriptNamePrefix",
+    "WWSFamilyName",
+];
+
+/// OpenType `NameId`s derived from the family name that are skipped from
+/// `Name Table Entry` custom parameters when a family name override is supplied.
+const FAMILY_DERIVED_NAME_IDS: [NameId; 7] = [
+    NameId::FAMILY_NAME,
+    NameId::UNIQUE_ID,
+    NameId::FULL_NAME,
+    NameId::POSTSCRIPT_NAME,
+    NameId::TYPOGRAPHIC_FAMILY_NAME,
+    NameId::WWS_FAMILY_NAME,
+    NameId::VARIATIONS_POSTSCRIPT_NAME_PREFIX,
+];
+
 /// Build the OpenType `name` table records for a Glyphs font.
 ///
 /// Combines the font's default-language names, those of the static `export`
@@ -375,6 +397,32 @@ pub fn names(
     export: Option<&Instance>,
     flags: SelectionFlags,
 ) -> HashMap<NameKey, String> {
+    names_with_family_override(font, export, flags, None)
+}
+
+/// Build the OpenType `name` table records for a Glyphs font, optionally
+/// overriding the family name.
+///
+/// When `family_name` is `None`, this is identical to [`names`].
+///
+/// When `family_name` is `Some(name)`:
+/// - `name` is used as the family name instead of the font's (or `export`'s)
+///   default or localized `familyNames` (and `export` style-map family /
+///   PostScript names).
+/// - Family-derived Glyphs name properties (`postscriptFontName`,
+///   `preferredFamilyNames`, `uniqueID`, `variationsPostScriptNamePrefix`,
+///   `WWSFamilyName`) and family-derived `Name Table Entry` custom parameters
+///   (`FAMILY_NAME`, `UNIQUE_ID`, `FULL_NAME`, `POSTSCRIPT_NAME`,
+///   `TYPOGRAPHIC_FAMILY_NAME`, `WWS_FAMILY_NAME`,
+///   `VARIATIONS_POSTSCRIPT_NAME_PREFIX`) are skipped so [`NameBuilder`]
+///   derives them consistently from `name`.
+/// - All non-family name records and custom parameters are preserved.
+pub fn names_with_family_override(
+    font: &Font,
+    export: Option<&Instance>,
+    flags: SelectionFlags,
+    family_name: Option<&str>,
+) -> HashMap<NameKey, String> {
     let mut builder = NameBuilder::default();
     builder.set_version(font.version_major, font.version_minor);
 
@@ -382,9 +430,17 @@ pub fn names(
         .into_iter()
         .flat_map(|instance| instance.default_names());
     for (name, value) in font.default_names().chain(export_names) {
+        if family_name.is_some()
+            && (name == "familyNames" || FAMILY_DERIVED_NAME_KEYS.contains(&name))
+        {
+            continue;
+        }
         if let Some(name_id) = try_name_id(name) {
             builder.add(name_id, value.to_string());
         }
+    }
+    if let Some(family_name) = family_name {
+        builder.add(NameId::FAMILY_NAME, family_name.to_string());
     }
 
     // An export's property replaces the font's property of the same key in
@@ -398,6 +454,12 @@ pub fn names(
                 .flat_map(|instance| instance.localized_names()),
         )
         .filter(|(_, _, value)| !value.is_empty())
+        .filter(|(key, _, _)| {
+            family_name.is_none()
+                || (*key != "familyNames"
+                    && *key != "styleMapFamilyNames"
+                    && !FAMILY_DERIVED_NAME_KEYS.contains(key))
+        })
         .collect();
     let has_localized = |key: &str| localized.iter().any(|(k, _, _)| *k == key);
     // Preferred names stand in for the family and style names in IDs 16/17
@@ -422,9 +484,13 @@ pub fn names(
     // style-linked family as written, ahead of the one its linkStyle builds:
     // glyphsLib applies the parameter after build_stylemap_names, and Glyphs
     // 3.5 agrees.
-    let style_map_family = export
-        .and_then(|instance| instance.get_default_name("styleMapFamilyNames"))
-        .filter(|name| !name.is_empty());
+    let style_map_family = if family_name.is_some() {
+        None
+    } else {
+        export
+            .and_then(|instance| instance.get_default_name("styleMapFamilyNames"))
+            .filter(|name| !name.is_empty())
+    };
     let original_family = builder
         .get(NameId::FAMILY_NAME)
         .map(|s| s.to_string())
@@ -448,7 +514,9 @@ pub fn names(
     }
 
     if let Some(instance) = export {
-        if let Some(ps) = instance.postscript_name() {
+        if family_name.is_none()
+            && let Some(ps) = instance.postscript_name()
+        {
             builder.add(NameId::POSTSCRIPT_NAME, ps.to_string());
         }
         if instance.get_default_name("versionString").is_none()
@@ -503,7 +571,7 @@ pub fn names(
         }
     }
 
-    add_name_table_entries(&mut builder, font, export);
+    add_name_table_entries_filtered(&mut builder, font, export, family_name.is_some());
 
     builder.build(vendor)
 }
@@ -511,6 +579,15 @@ pub fn names(
 /// Append `Name Table Entry` custom parameters from `font` (and `export`, if
 /// any) to `builder`, last so explicit records win over derived ones.
 pub fn add_name_table_entries(builder: &mut NameBuilder, font: &Font, export: Option<&Instance>) {
+    add_name_table_entries_filtered(builder, font, export, false);
+}
+
+fn add_name_table_entries_filtered(
+    builder: &mut NameBuilder,
+    font: &Font,
+    export: Option<&Instance>,
+    skip_family_names: bool,
+) {
     let export_entries = export
         .into_iter()
         .flat_map(|instance| &instance.custom_parameters.name_table_entries);
@@ -520,8 +597,12 @@ pub fn add_name_table_entries(builder: &mut NameBuilder, font: &Font, export: Op
         .iter()
         .chain(export_entries)
     {
+        let name_id = NameId::new(entry.name_id);
+        if skip_family_names && FAMILY_DERIVED_NAME_IDS.contains(&name_id) {
+            continue;
+        }
         let key = NameKey {
-            name_id: NameId::new(entry.name_id),
+            name_id,
             platform_id: entry.platform_id,
             encoding_id: entry.encoding_id,
             lang_id: entry.lang_id,
@@ -3937,6 +4018,112 @@ mod tests {
             ..key_ch_tw
         };
         assert_eq!(names.get(&key_en_us).map(|s| s.as_str()), Some("Derp"));
+    }
+
+    #[test]
+    fn names_with_family_override_none_matches_names() {
+        let font = Font::load(&glyphs3_dir().join("NameTableEntry.glyphs")).unwrap();
+        let flags = SelectionFlags::REGULAR;
+        assert_eq!(
+            names_with_family_override(&font, None, flags, None),
+            names(&font, None, flags)
+        );
+    }
+
+    #[test]
+    fn names_with_family_override_replaces_family_and_strips_derived() {
+        let mut font = Font::load(&glyphs3_dir().join("NameTableEntry.glyphs")).unwrap();
+        font.all_names.insert(
+            "familyNames".to_owned(),
+            vec![
+                ("dflt".to_owned(), "Original Family".to_owned()),
+                ("JPN".to_owned(), "元のファミリー".to_owned()),
+            ],
+        );
+        font.all_names.insert(
+            "copyrights".to_owned(),
+            vec![("dflt".to_owned(), "Copyright Test".to_owned())],
+        );
+        for (key, value) in [
+            ("postscriptFontName", "OriginalFamily-Regular"),
+            ("preferredFamilyNames", "Original Preferred"),
+            ("uniqueID", "1.000;ORIG;OriginalFamily-Regular"),
+            ("variationsPostScriptNamePrefix", "OriginalPrefix"),
+            ("WWSFamilyName", "Original WWS"),
+        ] {
+            font.all_names
+                .insert(key.to_owned(), vec![("dflt".to_owned(), value.to_owned())]);
+        }
+        // Add both family-derived and non-family Name Table Entry custom parameters.
+        let mut full_entry = font.custom_parameters.name_table_entries[0].clone();
+        full_entry.name_id = NameId::FULL_NAME.to_u16();
+        full_entry.lang_id = 0x409;
+        full_entry.value = "Original Full Entry".to_owned();
+        let mut trademark_entry = full_entry.clone();
+        trademark_entry.name_id = NameId::TRADEMARK.to_u16();
+        trademark_entry.value = "Kept Trademark".to_owned();
+        font.custom_parameters
+            .name_table_entries
+            .extend([full_entry, trademark_entry]);
+
+        let flags = SelectionFlags::REGULAR;
+        let result = names_with_family_override(&font, None, flags, Some("Custom Family"));
+
+        assert_eq!(
+            result
+                .get(&NameKey::new(NameId::FAMILY_NAME))
+                .map(String::as_str),
+            Some("Custom Family")
+        );
+        assert_eq!(
+            result
+                .get(&NameKey::new(NameId::FULL_NAME))
+                .map(String::as_str),
+            Some("Custom Family Regular")
+        );
+        assert_eq!(
+            result
+                .get(&NameKey::new(NameId::POSTSCRIPT_NAME))
+                .map(String::as_str),
+            Some("CustomFamily-Regular")
+        );
+        let unique_id = result
+            .get(&NameKey::new(NameId::UNIQUE_ID))
+            .expect("unique ID should be derived");
+        assert!(
+            unique_id.contains("CustomFamily-Regular"),
+            "expected derived unique ID to contain overridden PS name, got {unique_id:?}"
+        );
+        // Conflicting family-derived entries (including localized ones) are stripped.
+        assert!(!result.contains_key(&NameKey::new(NameId::TYPOGRAPHIC_FAMILY_NAME)));
+        assert!(!result.contains_key(&NameKey::new(NameId::WWS_FAMILY_NAME)));
+        assert!(!result.contains_key(&NameKey::new(NameId::VARIATIONS_POSTSCRIPT_NAME_PREFIX)));
+        assert!(!result.contains_key(&NameKey {
+            name_id: NameId::TYPOGRAPHIC_FAMILY_NAME,
+            platform_id: 3,
+            encoding_id: 1,
+            lang_id: 0x404,
+        }));
+        assert!(
+            !result.values().any(|v| v.contains("Original")
+                || v == "Derp"
+                || v == "粉圓"
+                || v == "元のファミリー"),
+            "unexpected leftover original family name in {result:?}"
+        );
+        // Non-family names and Name Table Entry custom parameters remain intact.
+        assert_eq!(
+            result
+                .get(&NameKey::new(NameId::COPYRIGHT_NOTICE))
+                .map(String::as_str),
+            Some("Copyright Test")
+        );
+        assert_eq!(
+            result
+                .get(&NameKey::new(NameId::TRADEMARK))
+                .map(String::as_str),
+            Some("Kept Trademark")
+        );
     }
 
     #[test]
