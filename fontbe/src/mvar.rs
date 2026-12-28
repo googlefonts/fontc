@@ -7,7 +7,7 @@ use fontdrasil::{
     types::Axes,
     variations::ModelDeltas,
 };
-use fontir::orchestration::WorkId as FeWorkId;
+use fontir::{ir::GlobalMetric, orchestration::WorkId as FeWorkId};
 use write_fonts::{
     OtRound,
     tables::{
@@ -120,6 +120,21 @@ impl Work<Context, AnyWorkId, Error> for MvarWork {
         let metrics = context.ir.global_metrics.get();
         let mut mvar_builder = MvarBuilder::new(static_metadata.axes.clone());
         for (metric, deltas) in metrics.iter() {
+            // Skip vertical metrics when no vhea table is being built so MVAR
+            // doesn't emit deltas for a nonexistent table.
+            if !static_metadata.build_vertical
+                && matches!(
+                    metric,
+                    GlobalMetric::VheaAscender
+                        | GlobalMetric::VheaDescender
+                        | GlobalMetric::VheaLineGap
+                        | GlobalMetric::VheaCaretSlopeRise
+                        | GlobalMetric::VheaCaretSlopeRun
+                        | GlobalMetric::VheaCaretOffset
+                )
+            {
+                continue;
+            }
             // some of the GlobalMetric variants are not MVAR-relevant, e.g.
             // hhea ascender/descender/lineGap so we just skip those
             if let Some(mvar_tag) = metric.mvar_tag() {
@@ -139,7 +154,10 @@ mod tests {
     use std::str::FromStr;
 
     use fontdrasil::{coords::NormalizedLocation, types::Axis};
-    use fontir::ir::{GlobalMetric, GlobalMetrics, GlobalMetricsBuilder};
+    use fontir::{
+        ir::{GlobalMetrics, GlobalMetricsBuilder, StaticMetadata},
+        orchestration::Context as IrContext,
+    };
     use write_fonts::{
         dump_table,
         read::{
@@ -319,5 +337,131 @@ mod tests {
         assert_eq!(mvar.metric_delta("strs", &[0.0]), 0.0);
         assert_eq!(mvar.metric_delta("strs", &[0.5]), 25.0); // interpolated
         assert_eq!(mvar.metric_delta("strs", &[1.0]), 50.0);
+    }
+
+    fn run_mvar_work(
+        build_vertical: bool,
+        metric_values: &[(GlobalMetric, &[(&NormalizedLocation, f64)])],
+    ) -> Option<Vec<Tag>> {
+        let regular = NormalizedLocation::for_pos(&[("wght", 0.0)]);
+        let bold = NormalizedLocation::for_pos(&[("wght", 1.0)]);
+        let axes = vec![test_util::axis("wght", 400.0, 400.0, 700.0)];
+        let static_metadata = StaticMetadata::new(
+            1000,
+            Default::default(),
+            axes.clone(),
+            Default::default(),
+            [regular, bold].into_iter().collect(),
+            None,
+            0.0,
+            None,
+            build_vertical,
+        )
+        .unwrap();
+        let metrics = build_metrics(metric_values, &axes.into());
+
+        let ir_ctx = IrContext::new_root(Default::default());
+        let ir_write = ir_ctx.copy_for_work(Access::All, Access::All);
+        ir_write.static_metadata.set(static_metadata);
+        ir_write.global_metrics.set(metrics);
+
+        let context = Context::new_root(Default::default(), None, None, false, &ir_ctx)
+            .copy_for_work(Access::All, Access::All);
+        MvarWork {}.exec(&context).unwrap();
+
+        context
+            .mvar
+            .try_get()
+            .map(|mvar| mvar.value_records.iter().map(|rec| rec.value_tag).collect())
+    }
+
+    #[test]
+    fn skips_vhea_metrics_without_build_vertical() {
+        let regular = NormalizedLocation::for_pos(&[("wght", 0.0)]);
+        let bold = NormalizedLocation::for_pos(&[("wght", 1.0)]);
+        let vhea_only = [
+            (
+                GlobalMetric::VheaAscender,
+                &[(&regular, 500.0), (&bold, 550.0)][..],
+            ),
+            (
+                GlobalMetric::VheaDescender,
+                &[(&regular, -500.0), (&bold, -550.0)][..],
+            ),
+            (
+                GlobalMetric::VheaLineGap,
+                &[(&regular, 0.0), (&bold, 20.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretSlopeRise,
+                &[(&regular, 0.0), (&bold, 1.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretSlopeRun,
+                &[(&regular, 1.0), (&bold, 2.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretOffset,
+                &[(&regular, 0.0), (&bold, 10.0)][..],
+            ),
+        ];
+
+        // When only vertical metrics vary and build_vertical is false, omit MVAR completely.
+        assert_eq!(run_mvar_work(false, &vhea_only), None);
+
+        // When horizontal and vertical metrics vary, keep only horizontal metrics.
+        let x_height = [(&regular, 500.0), (&bold, 550.0)];
+        let mut mixed = vhea_only.to_vec();
+        mixed.push((GlobalMetric::XHeight, &x_height[..]));
+        assert_eq!(run_mvar_work(false, &mixed), Some(vec![Tag::new(b"xhgt")]));
+    }
+
+    #[test]
+    fn keeps_vhea_metrics_with_build_vertical() {
+        let regular = NormalizedLocation::for_pos(&[("wght", 0.0)]);
+        let bold = NormalizedLocation::for_pos(&[("wght", 1.0)]);
+        let mixed = [
+            (
+                GlobalMetric::XHeight,
+                &[(&regular, 500.0), (&bold, 550.0)][..],
+            ),
+            (
+                GlobalMetric::VheaAscender,
+                &[(&regular, 500.0), (&bold, 550.0)][..],
+            ),
+            (
+                GlobalMetric::VheaDescender,
+                &[(&regular, -500.0), (&bold, -550.0)][..],
+            ),
+            (
+                GlobalMetric::VheaLineGap,
+                &[(&regular, 0.0), (&bold, 20.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretSlopeRise,
+                &[(&regular, 0.0), (&bold, 1.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretSlopeRun,
+                &[(&regular, 1.0), (&bold, 2.0)][..],
+            ),
+            (
+                GlobalMetric::VheaCaretOffset,
+                &[(&regular, 0.0), (&bold, 10.0)][..],
+            ),
+        ];
+
+        assert_eq!(
+            run_mvar_work(true, &mixed),
+            Some(vec![
+                Tag::new(b"vasc"),
+                Tag::new(b"vcof"),
+                Tag::new(b"vcrn"),
+                Tag::new(b"vcrs"),
+                Tag::new(b"vdsc"),
+                Tag::new(b"vlgp"),
+                Tag::new(b"xhgt"),
+            ])
+        );
     }
 }
