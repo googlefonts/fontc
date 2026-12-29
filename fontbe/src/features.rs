@@ -363,6 +363,49 @@ impl VariationInfo for FeaVariationInfo<'_> {
     }
 }
 
+fn glyph_predicate_info(
+    context: &Context,
+    static_metadata: &StaticMetadata,
+    glyph_order: &GlyphOrder,
+) -> Option<Arc<HashMap<GlyphId16, fea_rs::compile::GlyphPredicateInfo>>> {
+    if static_metadata.glyph_predicate_info.is_empty() {
+        return None;
+    }
+    let map: HashMap<GlyphId16, fea_rs::compile::GlyphPredicateInfo> = glyph_order
+        .iter()
+        .filter_map(|(gid, name)| {
+            let meta = static_metadata.glyph_predicate_info.get(name)?;
+            Some((
+                gid,
+                fea_rs::compile::GlyphPredicateInfo {
+                    category: meta.category.clone(),
+                    sub_category: meta.sub_category.clone(),
+                    case: meta.case.clone(),
+                    // UFO sources don't know the codepoints until the glyphs are read.
+                    // They are unordered here, so use the lowest if there are several.
+                    unicode: meta.unicode.or_else(|| {
+                        let glyph = context.ir.try_get_glyph(name.clone())?;
+                        glyph.codepoints.iter().min().copied()
+                    }),
+                },
+            ))
+        })
+        .collect();
+    (!map.is_empty()).then(|| Arc::new(map))
+}
+
+fn opts_with_predicate_info(
+    mut opts: Opts,
+    context: &Context,
+    static_metadata: &StaticMetadata,
+    glyph_order: &GlyphOrder,
+) -> Opts {
+    if let Some(info) = glyph_predicate_info(context, static_metadata, glyph_order) {
+        opts = opts.with_glyph_predicate_info(info);
+    }
+    opts
+}
+
 impl FeatureCompilationWork {
     pub fn create() -> Box<BeWork> {
         Box::new(FeatureCompilationWork {})
@@ -371,6 +414,7 @@ impl FeatureCompilationWork {
     #[allow(clippy::too_many_arguments)]
     fn compile(
         &self,
+        context: &Context,
         static_metadata: &StaticMetadata,
         glyph_order: &GlyphOrder,
         ast: &FeaFirstPassOutput,
@@ -383,12 +427,18 @@ impl FeatureCompilationWork {
         let feature_writer =
             self.feature_writer(static_metadata, glyph_order, kerns, marks, plan)?;
         // we've already validated the AST, so we only need to compile
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_debg(compile_debg),
+            context,
+            static_metadata,
+            glyph_order,
+        );
         match fea_rs::compile::compile(
             &ast.ast,
             &marks.glyphmap,
             Some(&var_info),
             Some(&feature_writer),
-            Opts::new().compile_debg(compile_debg),
+            opts,
         ) {
             Ok((result, warnings)) => {
                 log_fea_warnings("compilation", &warnings);
@@ -410,6 +460,7 @@ impl FeatureCompilationWork {
     #[allow(clippy::too_many_arguments)]
     fn compile_merged(
         &self,
+        context: &Context,
         static_metadata: &StaticMetadata,
         glyph_order: &GlyphOrder,
         features: &FeatureSources,
@@ -419,7 +470,12 @@ impl FeatureCompilationWork {
         plan: &FeatureGenerationPlan,
         compile_debg: bool,
     ) -> Result<Compilation, Error> {
-        let opts = Opts::new().compile_debg(compile_debg);
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_debg(compile_debg),
+            context,
+            static_metadata,
+            glyph_order,
+        );
         let masters = master_compilations(features, asts, static_metadata, &marks.glyphmap, &opts)?;
         let var_info = FeaVariationInfo::new(static_metadata);
         let merged = fea_rs::compile::merge(masters, &var_info)?;
@@ -567,6 +623,8 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
             .variant(FeWorkId::GlyphOrder)
             .variant(FeWorkId::StaticMetadata)
             .variant(FeWorkId::Features)
+            // glyph predicates can test codepoints
+            .variant(FeWorkId::ALL_GLYPHS)
             .build()
     }
 
@@ -604,12 +662,18 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
         self.validate(&ast, &glyph_map, &static_metadata)?;
         let var_info = FeaVariationInfo::new(&static_metadata);
 
+        let opts = opts_with_predicate_info(
+            Opts::new().compile_gpos(false),
+            context,
+            &static_metadata,
+            &glyph_order,
+        );
         let (compilation, _) = fea_rs::compile::compile::<_, NopFeatureProvider>(
             &ast,
             &glyph_map,
             Some(&var_info),
             None,
-            Opts::new().compile_gpos(false),
+            opts,
         )
         .map_err(|err| {
             Error::FeaCompileError(fea_rs::compile::error::CompilerError::CompilationFail(err))
@@ -700,6 +764,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
     fn read_access(&self) -> Access<AnyWorkId> {
         AccessBuilder::new()
             .variant(FeWorkId::GlyphOrder)
+            .variant(FeWorkId::ALL_GLYPHS)
             .variant(FeWorkId::Features)
             // every master's fea, not just the default's: they must all
             // compile, and we need to know if they disagree
@@ -738,6 +803,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
                 .map(|(_, ast)| (ast.idx, ast))
                 .collect();
             self.compile_merged(
+                context,
                 &static_metadata,
                 &glyph_order,
                 &features,
@@ -749,6 +815,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
             )?
         } else {
             self.compile(
+                context,
                 &static_metadata,
                 &glyph_order,
                 &context.default_fea_ast(),

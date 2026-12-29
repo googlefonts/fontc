@@ -86,6 +86,22 @@ pub struct StaticMetadata {
 
     /// Feature variation rules
     pub variations: Option<VariableFeature>,
+
+    /// Per-glyph metadata used to evaluate Glyphs.app `$[...]` FEA predicates.
+    #[serde(default)]
+    pub glyph_predicate_info: BTreeMap<GlyphName, GlyphPredicateMetadata>,
+}
+
+/// Per-glyph metadata carried for Glyphs.app `$[...]` FEA predicate evaluation.
+#[derive(Serialize, Deserialize, Debug, Default, Clone, PartialEq, Eq)]
+pub struct GlyphPredicateMetadata {
+    pub category: Option<SmolStr>,
+    pub sub_category: Option<SmolStr>,
+    pub case: Option<SmolStr>,
+    /// The first codepoint, where the source knows it up front.
+    ///
+    /// If `None`, the codepoints of the glyph itself are used.
+    pub unicode: Option<u32>,
 }
 
 /// IR for a named position in variation space
@@ -623,6 +639,7 @@ impl StaticMetadata {
                 requested_filename: None,
             },
             variations: None,
+            glyph_predicate_info: BTreeMap::new(),
         })
     }
 
@@ -831,6 +848,7 @@ mod tests {
             number_values: Default::default(),
             variations: None,
             build_vertical: false,
+            glyph_predicate_info: BTreeMap::new(),
         }
     }
 

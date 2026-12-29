@@ -8667,4 +8667,267 @@ mod tests {
             )
         );
     }
+
+    /// The input glyphs of the single substitutions of a feature
+    fn single_subst_inputs(compiled: &TestCompile, tag: &[u8; 4]) -> Vec<String> {
+        let tag = Tag::new(tag);
+        let font = compiled.font();
+        let gsub = font.gsub().unwrap();
+        let feature_list = gsub.feature_list().unwrap();
+        let lookup_list = gsub.lookup_list().unwrap();
+        let order = compiled.fe_context.glyph_order.get();
+
+        let record = feature_list
+            .feature_records()
+            .iter()
+            .find(|r| r.feature_tag() == tag)
+            .unwrap_or_else(|| panic!("missing feature {tag}"));
+        let feature = record.feature(feature_list.offset_data()).unwrap();
+        let mut names = Vec::new();
+        for lookup_idx in feature.lookup_list_indices() {
+            let lookup = lookup_list
+                .lookups()
+                .get(lookup_idx.get() as usize)
+                .unwrap();
+            let SubstitutionLookup::Single(single) = lookup else {
+                panic!("expected SingleSubst for {tag}");
+            };
+            for subtable in single.subtables().iter() {
+                let coverage = match subtable.unwrap() {
+                    SingleSubst::Format1(f) => f.coverage().unwrap(),
+                    SingleSubst::Format2(f) => f.coverage().unwrap(),
+                    _ => panic!("unexpected SingleSubst format for {tag}"),
+                };
+                for gid in coverage.iter() {
+                    let name = order.glyph_name(gid.to_u32() as usize).unwrap();
+                    names.push(name.as_str().to_string());
+                }
+            }
+        }
+        names
+    }
+
+    #[test]
+    fn glyphs_predicate_metadata_and_boolean_expressions() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("PredicateTest.glyphs");
+        fs::write(
+            &path,
+            r#"{
+.appVersion = "3200";
+.formatVersion = 3;
+familyName = PredicateTest;
+unitsPerEm = 1000;
+fontMaster = (
+{
+id = m01;
+name = Regular;
+ascender = 800;
+capHeight = 700;
+descender = -200;
+xHeight = 500;
+}
+);
+glyphs = (
+{
+glyphname = .notdef;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = A;
+unicode = 65;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = AE;
+unicode = 198;
+layers = (
+{
+layerId = m01;
+width = 800;
+}
+);
+},
+{
+glyphname = AE.alt;
+layers = (
+{
+layerId = m01;
+width = 800;
+}
+);
+},
+{
+glyphname = C;
+unicode = 67;
+layers = (
+{
+layerId = m01;
+width = 600;
+}
+);
+},
+{
+glyphname = a;
+unicode = 97;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = zero;
+unicode = 48;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = a.sc;
+layers = (
+{
+layerId = m01;
+width = 500;
+}
+);
+},
+{
+glyphname = space;
+unicode = 32;
+layers = (
+{
+layerId = m01;
+width = 250;
+}
+);
+}
+);
+classes = (
+{
+name = nums;
+code = "$[category like 'Number']";
+},
+{
+name = spaces;
+code = "$[subCategory like 'Space']";
+},
+{
+name = short;
+code = "$[category like \"Letter\" && case==upper && unicode != nil && (name beginswith \"AE\" OR name beginswith \"C\" OR name beginswith \"E\" OR name beginswith \"T\" OR name beginswith \"X\")]";
+},
+{
+name = not_upper_letters;
+code = "$[category like \"Letter\" && not case == upper]";
+},
+{
+name = SmallCaps;
+code = "$[case == smallCaps]";
+}
+);
+features = (
+{
+tag = ss01;
+code = "sub @nums by a;";
+},
+{
+tag = ss02;
+code = "sub @spaces by a;";
+},
+{
+tag = ss03;
+code = "sub @short by a;";
+},
+{
+tag = ss04;
+code = "sub @not_upper_letters by a;";
+},
+{
+tag = ss05;
+code = "sub @SmallCaps by a;";
+}
+);
+}
+"#,
+        )
+        .unwrap();
+
+        let compiled = TestCompile::compile_source(path.to_str().unwrap());
+        assert_eq!(single_subst_inputs(&compiled, b"ss01"), vec!["zero"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss02"), vec!["space"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss03"), vec!["AE", "C"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss04"), vec!["a", "a.sc"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss05"), vec!["a.sc"]);
+    }
+
+    // The codepoints are those of the UFO's glyphs, not what GlyphData has for their names
+    #[test]
+    fn glyphs_predicate_unicode_in_ufo() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("Predicate.ufo");
+        let glyphs_dir = path.join("glyphs");
+        fs::create_dir_all(&glyphs_dir).unwrap();
+        let plist = |body: &str| format!("<plist version=\"1.0\">{body}</plist>");
+        for (file, body) in [
+            (
+                "metainfo.plist",
+                "<dict><key>formatVersion</key><integer>3</integer></dict>",
+            ),
+            (
+                "fontinfo.plist",
+                "<dict><key>unitsPerEm</key><integer>1000</integer></dict>",
+            ),
+            (
+                "layercontents.plist",
+                "<array><array><string>public.default</string><string>glyphs</string></array></array>",
+            ),
+            (
+                "glyphs/contents.plist",
+                "<dict><key>A</key><string>A_.glif</string><key>B</key><string>B_.glif</string>\
+                 <key>a</key><string>a.glif</string><key>custom</key><string>custom.glif</string></dict>",
+            ),
+        ] {
+            fs::write(path.join(file), plist(body)).unwrap();
+        }
+        for (file, name, unicode) in [
+            ("A_.glif", "A", ""),
+            ("B_.glif", "B", "<unicode hex=\"0042\"/>"),
+            ("a.glif", "a", "<unicode hex=\"0061\"/>"),
+            ("custom.glif", "custom", "<unicode hex=\"E000\"/>"),
+        ] {
+            fs::write(
+                glyphs_dir.join(file),
+                format!(
+                    "<glyph name=\"{name}\" format=\"2\"><advance width=\"500\"/>{unicode}</glyph>"
+                ),
+            )
+            .unwrap();
+        }
+        fs::write(
+            path.join("features.fea"),
+            "feature ss01 { sub [$[unicode != nil and name != 'a']] by a; } ss01;\n\
+             feature ss02 { sub [$[unicode == nil and case == upper]] by a; } ss02;\n\
+             feature ss03 { sub [$[unicode == 'E000']] by a; } ss03;\n",
+        )
+        .unwrap();
+
+        let compiled = TestCompile::compile_source(path.to_str().unwrap());
+        assert_eq!(single_subst_inputs(&compiled, b"ss01"), vec!["B", "custom"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss02"), vec!["A"]);
+        assert_eq!(single_subst_inputs(&compiled, b"ss03"), vec!["custom"]);
+    }
 }

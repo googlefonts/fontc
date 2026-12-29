@@ -737,6 +737,7 @@ fn new_color_glyph(original: &Glyph, nth: &mut usize) -> Glyph {
         export: original.export,
         category: original.category,
         sub_category: original.sub_category,
+        case: original.case,
         ..Default::default()
     };
     *nth += 1;

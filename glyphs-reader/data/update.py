@@ -27,6 +27,7 @@ class GlyphInfo:
     name: str
     category: str
     subcategory: Optional[str]
+    case: Optional[str]
     production_name: Optional[str]
     script: Optional[str]
 
@@ -117,6 +118,7 @@ def read_glyph_info(file: str) -> Tuple[GlyphInfo]:
             e.attrib["name"].strip(),
             codename(e.attrib["category"]),
             codename(e.attrib.get("subCategory", None)),
+            e.attrib.get("case", None),
             e.attrib.get("production", None),
             e.attrib.get("script", None),
         )
@@ -200,6 +202,7 @@ def main():
     subcategories = sorted(
         {g.subcategory for g in glyph_infos if g.subcategory is not None}
     )
+    cases = sorted({g.case for g in glyph_infos if g.case is not None})
     scripts = sorted(
         {g.script for g in glyph_infos if g.script is not None}, key=camel_case
     )
@@ -235,6 +238,7 @@ def main():
     codepoint_file = Path(__file__).parent.parent / "resources" / "codepoints.dat"
     category_file = Path(__file__).parent.parent / "resources" / "categories.dat"
     subcategory_file = Path(__file__).parent.parent / "resources" / "subcategories.dat"
+    case_file = Path(__file__).parent.parent / "resources" / "cases.dat"
     script_file = Path(__file__).parent.parent / "resources" / "scripts.dat"
     enums_file = Path(__file__).parent.parent / "src" / "glyphslib_enums.rs"
     prod_name_offsets_file = (
@@ -321,6 +325,13 @@ def main():
                 i = subcategories.index(gi.subcategory)
             f.write(i.to_bytes(1))
 
+    with open(case_file, "wb") as f:
+        for gi in glyph_infos:
+            i = 255
+            if gi.case is not None:
+                i = cases.index(gi.case)
+            f.write(i.to_bytes(1))
+
     with open(script_file, "wb") as f:
         for gi in glyph_infos:
             i = 255
@@ -335,7 +346,7 @@ def main():
 
         f.write(
             "use crate::{\n"
-            "    glyphdata::{Category, Script, Subcategory},\n"
+            "    glyphdata::{Case, Category, Script, Subcategory},\n"
             "    glyphdata_bundled::BundledEntry,\n"
             "};"
         )
@@ -346,6 +357,12 @@ def main():
 
         f.write("/// The subcategory of a given glyph\n")
         f.write(write_enum_conversion("Subcategory", subcategories, True))
+        f.write("\n")
+
+        f.write("/// The case of a given glyph\n")
+        f.write(
+            write_enum_conversion("Case", tuple(camel_case(c) for c in cases), True)
+        )
         f.write("\n")
 
         f.write("/// The script of a given glyph\n")

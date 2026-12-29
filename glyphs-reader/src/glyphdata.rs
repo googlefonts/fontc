@@ -78,6 +78,18 @@ pub enum Subcategory {
     Other,
 }
 
+/// The case of a given glyph
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Case {
+    NoCase,
+    Upper,
+    Lower,
+    SmallCaps,
+    Minor,
+    Other,
+}
+
 /// The script of a given glyph
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
@@ -271,6 +283,7 @@ struct Overrides {
 struct Entry {
     category: Option<Category>,
     subcategory: Option<Subcategory>,
+    case: Option<Case>,
     codepoint: Option<u32>,
     script: Option<Script>,
     production_name: Option<ProductionName>,
@@ -281,6 +294,7 @@ impl From<QueryResult> for Entry {
         Entry {
             category: Some(value.category),
             subcategory: value.subcategory,
+            case: value.case,
             codepoint: value.codepoint,
             script: value.script,
             production_name: value.production_name,
@@ -297,6 +311,7 @@ impl Overrides {
                 Entry {
                     category: info.category,
                     subcategory: info.subcategory,
+                    case: info.case,
                     codepoint: info.codepoint,
                     script: info.script,
                     production_name: info.production_name,
@@ -380,6 +395,7 @@ impl GlyphData {
 pub struct QueryResult {
     pub category: Category,
     pub subcategory: Option<Subcategory>,
+    pub case: Option<Case>,
     pub codepoint: Option<u32>,
     pub script: Option<Script>,
     pub production_name: Option<ProductionName>,
@@ -485,6 +501,7 @@ struct GlyphInfoFromXml {
     alt_names: Vec<SmolStr>,
     category: Option<Category>,
     subcategory: Option<Subcategory>,
+    case: Option<Case>,
     codepoint: Option<u32>,
     script: Option<Script>,
     production_name: Option<ProductionName>,
@@ -497,6 +514,7 @@ fn parse_glyph_xml(
     let mut name = None;
     let mut category = None;
     let mut subcategory = None;
+    let mut case = None;
     let mut unicode = None;
     let mut alt_names = None;
     let mut script = None;
@@ -511,6 +529,7 @@ fn parse_glyph_xml(
             "name" => name = Some(value),
             "category" => category = Some(value),
             "subCategory" => subcategory = Some(value),
+            "case" => case = Some(value),
             "unicode" => unicode = Some(value),
             "altNames" => alt_names = Some(value),
             "script" => script = Some(value),
@@ -554,6 +573,7 @@ fn parse_glyph_xml(
         |v| Subcategory::from_str(v).ok(),
         unknown_values,
     );
+    let case = parse_value(case, "case", |v| Case::from_str(v).ok(), unknown_values);
     let codepoint = parse_value(
         unicode,
         "unicode",
@@ -581,6 +601,7 @@ fn parse_glyph_xml(
         alt_names,
         category,
         subcategory,
+        case,
         codepoint,
         script,
         production_name,
@@ -641,6 +662,7 @@ impl GlyphData {
         Some(QueryResult {
             category,
             subcategory: custom.subcategory.or(bundled.subcategory),
+            case: custom.case.or(bundled.case),
             codepoint: custom.codepoint.or(bundled.codepoint),
             script: custom.script.or(bundled.script),
             production_name,
@@ -686,6 +708,7 @@ impl GlyphData {
         Entry {
             category,
             subcategory,
+            case: attrs.case,
             codepoint: attrs.codepoint,
             script: attrs.script,
             production_name,
@@ -735,10 +758,21 @@ impl GlyphData {
         if category.is_none() && production_name.is_none() {
             return None;
         }
+        let (base_name, suffix) = self.split_glyph_suffix(name);
+        let case = if name.starts_with('_') {
+            None
+        } else if category == Some(Category::Letter) && is_small_cap_suffix(suffix) {
+            // like the bundled 'jacute.sc'
+            Some(Case::SmallCaps)
+        } else {
+            self.lookup_attributes(base_name)
+                .and_then(|attrs| attrs.case)
+        };
         Some(QueryResult {
             // if we have a production name but no category, 'Other' is good enough
             category: category.unwrap_or(Category::Other),
             subcategory,
+            case,
             codepoint: None,
             script: None,
             production_name,
@@ -964,6 +998,16 @@ impl GlyphData {
     }
 }
 
+/// Whether a glyph name suffix, e.g. 'sc' or 'sc.ss01', marks a small cap.
+///
+/// <https://glyphsapp.com/learn/making-small-caps>
+fn is_small_cap_suffix(suffix: Option<&str>) -> bool {
+    suffix.is_some_and(|s| {
+        s.split('.')
+            .any(|part| matches!(part, "sc" | "smcp" | "c2sc"))
+    })
+}
+
 /// The glyph name without characters that aren't allowed in AGL names, if not too long.
 ///
 /// <https://github.com/googlefonts/glyphsLib/blob/f40abf38fb5d/Lib/glyphsLib/glyphdata.py#L181-L187>
@@ -1073,6 +1117,22 @@ impl FromStr for Subcategory {
             "Smallcaps" => Ok(Self::Smallcaps),
             "Conjunct" => Ok(Self::Conjunct),
 
+            _ => Err(s.into()),
+        }
+    }
+}
+
+impl FromStr for Case {
+    type Err = SmolStr;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "noCase" => Ok(Self::NoCase),
+            "upper" => Ok(Self::Upper),
+            "lower" => Ok(Self::Lower),
+            "smallCaps" => Ok(Self::SmallCaps),
+            "minor" => Ok(Self::Minor),
+            "other" => Ok(Self::Other),
             _ => Err(s.into()),
         }
     }
@@ -1225,6 +1285,19 @@ impl Display for Subcategory {
     }
 }
 
+impl Display for Case {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoCase => write!(f, "noCase"),
+            Self::Upper => write!(f, "upper"),
+            Self::Lower => write!(f, "lower"),
+            Self::SmallCaps => write!(f, "smallCaps"),
+            Self::Minor => write!(f, "minor"),
+            Self::Other => write!(f, "other"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1247,6 +1320,7 @@ mod tests {
             QueryResult {
                 category: Category::Mark,
                 subcategory: Some(Subcategory::SpacingCombining),
+                case: Some(Case::Upper),
                 codepoint: Some(b'A' as u32),
                 script: Some(Script::Alchemical),
                 production_name: Some(ProductionName::Custom("MagicA".into())),
@@ -1257,6 +1331,7 @@ mod tests {
         let result = data.query("A", None).unwrap();
         assert_eq!(result.category, Category::Mark);
         assert_eq!(result.subcategory, Some(Subcategory::SpacingCombining));
+        assert_eq!(result.case, Some(Case::Upper));
         assert_eq!(result.codepoint, Some(b'A' as u32));
         assert_eq!(result.script, Some(Script::Alchemical));
         assert_eq!(result.production_name, Some("MagicA".into()));
@@ -1343,6 +1418,7 @@ mod tests {
             QueryResult {
                 category: Category::Letter,
                 subcategory: None,
+                case: None,
                 codepoint: Some(0x1E4D0),
                 script: None,
                 production_name: Some("u1E4D0".into()),
@@ -1353,6 +1429,7 @@ mod tests {
             Some((Category::Mark, Some(Subcategory::Nonspacing)))
         );
         assert_eq!(categories(&data, "Asans"), Some((Category::Letter, None)));
+        assert_eq!(data.query("Asans", None).unwrap().case, Some(Case::Upper));
         // 'Fence' isn't a subcategory we know, so it is dropped and we fall back
         // to what the bundled data says about 'parenleft'
         assert_eq!(
@@ -1937,5 +2014,33 @@ mod tests {
         };
         assert_eq!(prod_name(&[0x1D76F, 0x1D6C1]).as_deref(), Some("u1D76F"));
         assert_eq!(prod_name(&[0x1D6C1, 0x1D76F]).as_deref(), Some("u1D6C1"));
+    }
+
+    #[test]
+    fn query_case() {
+        let data = GlyphData::default();
+        assert_eq!(data.query("A", None).unwrap().case, Some(Case::Upper));
+        assert_eq!(data.query("a", None).unwrap().case, Some(Case::Lower));
+        assert_eq!(data.query("A.ss01", None).unwrap().case, Some(Case::Upper));
+        assert_eq!(data.query("space", None).unwrap().case, None);
+        // small caps go by their suffix, not by the case of the base letter
+        for name in [
+            "jacute.sc",
+            "a.sc",
+            "A.sc",
+            "a.smcp",
+            "A.c2sc",
+            "a.sc.ss01",
+            "a_a.sc",
+        ] {
+            assert_eq!(
+                data.query(name, None).unwrap().case,
+                Some(Case::SmallCaps),
+                "{name}"
+            );
+        }
+        // but only letters have a case
+        assert_eq!(data.query("one.sc", None).unwrap().case, None);
+        assert_eq!(data.query("a.scx", None).unwrap().case, Some(Case::Lower));
     }
 }

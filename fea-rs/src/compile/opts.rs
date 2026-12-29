@@ -5,6 +5,12 @@
 // a very important part of our API, and a more natural place for us to specify
 // options is in the 'Compiler' struct itself.
 
+use std::{collections::HashMap, sync::Arc};
+
+use write_fonts::types::GlyphId16;
+
+use super::GlyphPredicateInfo;
+
 const DEFAULT_N_MESSAGES_TO_PRINT: usize = 100;
 
 /// Options for configuring compilation behaviour.
@@ -15,6 +21,7 @@ pub struct Opts {
     pub(crate) compile_gsub: bool,
     pub(crate) compile_gpos: bool,
     pub(crate) compile_debg: bool,
+    pub(crate) glyph_predicate_info: Option<Arc<HashMap<GlyphId16, GlyphPredicateInfo>>>,
 }
 
 impl Opts {
@@ -59,6 +66,15 @@ impl Opts {
         self.compile_debg = flag;
         self
     }
+
+    /// Supply per-glyph metadata used to evaluate Glyphs.app `$[...]` predicates.
+    pub fn with_glyph_predicate_info(
+        mut self,
+        info: Arc<HashMap<GlyphId16, GlyphPredicateInfo>>,
+    ) -> Self {
+        self.glyph_predicate_info = Some(info);
+        self
+    }
 }
 
 impl Default for Opts {
@@ -69,6 +85,7 @@ impl Default for Opts {
             compile_gsub: true,
             compile_gpos: true,
             compile_debg: false,
+            glyph_predicate_info: None,
         }
     }
 }

@@ -1,0 +1,2 @@
+@x = [ $[unicode like nil] ];
+feature test { sub @x by a; } test;

@@ -111,6 +111,17 @@ impl<'a, F: FeatureProvider, V: VariationInfo> Compiler<'a, F, V> {
         self
     }
 
+    /// Supply per-glyph metadata used to evaluate Glyphs.app `$[...]` predicates.
+    pub fn with_glyph_predicate_info(
+        mut self,
+        info: std::sync::Arc<
+            std::collections::HashMap<write_fonts::types::GlyphId16, super::GlyphPredicateInfo>,
+        >,
+    ) -> Self {
+        self.opts = self.opts.with_glyph_predicate_info(info);
+        self
+    }
+
     /// Parse, validate and compile this source.
     ///
     /// This returns a `Compilation` object that contains all of the features

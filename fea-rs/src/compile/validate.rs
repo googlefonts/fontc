@@ -1328,69 +1328,106 @@ impl<'a, V: VariationInfo> ValidationCtx<'a, V> {
         }
     }
 
-    /// Enforce the Phase 1 subset of Glyphs.app glyph predicates.
+    /// Validate a Glyphs.app glyph predicate (`$[...]`).
     ///
-    /// The grammar accepts the structural predicate surface; here we reject the
-    /// constructs deferred to fontc#2052, attaching each diagnostic to the
-    /// offending attribute/operator/value/connective child rather than the whole
-    /// predicate. Evaluation lives in
+    /// Attaches diagnostics to the offending attribute, operator, or value
+    /// token. Evaluation lives in
     /// [`crate::compile::glyphsapp_syntax_ext::evaluate_predicate`].
     fn validate_glyphs_predicate(&mut self, predicate: &typed::GlyphsAppPredicate) {
-        for clause in predicate.clauses() {
-            // glyphsLib's object regex is case-sensitive: `name` is the only
-            // supported object, and `NAME` is a different (unknown) one.
-            let attr = clause.attr();
-            if attr.text() != "name" {
-                self.error(
-                    attr.range(),
-                    format!(
-                        "unsupported glyphs predicate attribute '{}': only 'name' \
-                         is supported (see fontc#2052)",
-                        attr.text()
-                    ),
-                );
-            }
-            use typed::GlyphsAppPredicateOp as Op;
-            match clause.op() {
-                Op::BeginsWith(_)
-                | Op::EndsWith(_)
-                | Op::Contains(_)
-                | Op::Eq(_)
-                | Op::Ne(_)
-                | Op::Lt(_)
-                | Op::Le(_)
-                | Op::Gt(_)
-                | Op::Ge(_) => (),
-                op @ (Op::Like(_) | Op::Matches(_)) => self.error(
-                    op.range(),
-                    "unsupported glyphs predicate operator (see fontc#2052)",
-                ),
-            }
-            use typed::GlyphsAppPredicateValue as Value;
-            let value = clause.value();
-            if matches!(value, Value::Bare(_) | Value::Number(_)) {
-                self.error(
-                    value.range(),
-                    "glyphs predicate values must be quoted (see fontc#2052)",
-                );
-            } else if value.text().is_empty() {
-                self.error(value.range(), "empty value in glyphs predicate");
+        for group in predicate.or_groups() {
+            for term in group {
+                self.validate_glyphs_predicate_term(&term);
             }
         }
+    }
 
-        // A flat chain of a single connective only; mixing `and` and `or` needs
-        // real precedence handling and is deferred.
-        let mut first_is_and: Option<bool> = None;
-        for conn in predicate.connectives() {
-            let is_and = matches!(conn, typed::GlyphsAppPredicateConnective::And(_));
-            match first_is_and {
-                None => first_is_and = Some(is_and),
-                Some(prev) if prev != is_and => self.error(
-                    conn.range(),
-                    "mixing 'and' and 'or' in a glyphs predicate is not yet \
-                     supported (see fontc#2052)",
-                ),
-                Some(_) => (),
+    fn validate_glyphs_predicate_term(&mut self, term: &typed::GlyphsAppPredicateTerm) {
+        match term {
+            typed::GlyphsAppPredicateTerm::Clause(clause) => {
+                self.validate_glyphs_predicate_clause(clause);
+            }
+            typed::GlyphsAppPredicateTerm::Not(not) => {
+                self.validate_glyphs_predicate_term(&not.term());
+            }
+            typed::GlyphsAppPredicateTerm::Group(group) => {
+                for sub_group in group.or_groups() {
+                    for sub_term in sub_group {
+                        self.validate_glyphs_predicate_term(&sub_term);
+                    }
+                }
+            }
+        }
+    }
+
+    fn validate_glyphs_predicate_clause(&mut self, clause: &typed::GlyphsAppPredicateClause) {
+        // glyphsLib's object regex is case-sensitive: e.g. `NAME` is unknown.
+        let attr = clause.attr();
+        let attr_name = attr.text().as_str();
+        if !matches!(
+            attr_name,
+            "name" | "category" | "subCategory" | "case" | "unicode"
+        ) {
+            self.error(
+                attr.range(),
+                format!("unsupported glyphs predicate attribute '{attr_name}' (see fontc#2052)"),
+            );
+        }
+
+        use typed::GlyphsAppPredicateOp as Op;
+        let op = clause.op();
+        let is_eq_or_ne = matches!(op, Op::Eq(_) | Op::Ne(_));
+        match op {
+            Op::BeginsWith(_)
+            | Op::EndsWith(_)
+            | Op::Contains(_)
+            | Op::Like(_)
+            | Op::Eq(_)
+            | Op::Ne(_)
+            | Op::Lt(_)
+            | Op::Le(_)
+            | Op::Gt(_)
+            | Op::Ge(_) => (),
+            Op::Matches(_) => self.error(
+                op.range(),
+                "unsupported glyphs predicate operator 'matches' (see fontc#2052)",
+            ),
+        }
+
+        use typed::GlyphsAppPredicateValue as Value;
+        let value = clause.value();
+        match value {
+            Value::Bare(_) => {
+                let text = value.text();
+                if text == "nil" {
+                    if !is_eq_or_ne {
+                        self.error(
+                            value.range(),
+                            "glyphs predicate value 'nil' is only supported with '==' or '!='",
+                        );
+                    }
+                } else if attr_name == "case"
+                    && is_eq_or_ne
+                    && matches!(
+                        text.as_str(),
+                        "noCase" | "upper" | "lower" | "smallCaps" | "minor" | "other"
+                    )
+                {
+                    // bare case constant
+                } else {
+                    self.error(
+                        value.range(),
+                        "glyphs predicate values must be quoted (see fontc#2052)",
+                    );
+                }
+            }
+            Value::Number(_) => self.error(
+                value.range(),
+                "glyphs predicate values must be quoted (see fontc#2052)",
+            ),
+            Value::DoubleQuoted(_) | Value::SingleQuoted(_) => {
+                if value.text().is_empty() {
+                    self.error(value.range(), "empty value in glyphs predicate");
+                }
             }
         }
     }
