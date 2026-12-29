@@ -206,6 +206,8 @@ fn eat_glyphs_predicate_expr(parser: &mut Parser, recovery: TokenSet, stop: Toke
 }
 
 fn eat_glyphs_predicate_term(parser: &mut Parser, recovery: TokenSet) -> bool {
+    // Both `! name` and `!name` begin with a Bang (because `!` delimits idents),
+    // so the single Bang check covers both spellings.
     if parser.current_token_text().eq_ignore_ascii_case("not") || parser.matches(0, Kind::Bang) {
         return parser.in_node(AstKind::GlyphsPredicateNotNode, |parser| {
             parser.eat_remap(parser.nth(0).kind, AstKind::GlyphsPredicateNot);

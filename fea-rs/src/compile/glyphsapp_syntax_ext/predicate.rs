@@ -14,12 +14,24 @@
 //! standard precedence (`not` > `and` > `or`).
 //!
 //! The reference implementation is glyphsLib's `TokenExpander`
-//! (`Lib/glyphsLib/builder/tokens.py`): operator keywords are
-//! case-insensitive, value comparisons are case-sensitive, both single and
-//! double quotes are accepted, and matches are de-duplicated. For `or`,
-//! glyphsLib accumulates branch-by-branch rather than re-sorting by glyph
-//! order; we reproduce that because the resulting class member order is
-//! observable in the compiled tables.
+//! (`Lib/glyphsLib/builder/tokens.py`); we mirror its semantics: operator
+//! keywords are case-insensitive, value comparisons are case-sensitive,
+//! both single and double quotes are accepted, and matches are emitted in glyph
+//! order, de-duplicated. For `or`, glyphsLib accumulates branch-by-branch (all
+//! of branch 1's matches in glyph order, then branch 2's new matches, ...)
+//! rather than a single glyph-order pass; we reproduce that exactly because the
+//! resulting class member order is observable in the compiled tables.
+//!
+//! Other values must be quoted, as the Glyphs docs require for strings:
+//! glyphsLib also accepts bare values, but types some of them as booleans or
+//! integers rather than strings, so validation rejects them with a quoting
+//! diagnostic instead of mirroring that behavior.
+//!
+//! The grammar builds a typed [`typed::GlyphsAppPredicate`] AST; validation
+//! (`compile::validate`) attaches diagnostics to the offending child, and
+//! [`evaluate_predicate`] runs the already-validated tree directly. Like the
+//! rest of the compiler, evaluation trusts validation: an unsupported predicate
+//! that reaches it is a bug, and panics.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -44,11 +56,21 @@ pub struct GlyphPredicateInfo {
 
 /// Evaluate a validated predicate against a glyph set.
 ///
-/// `glyphs` yields `(id, name)` pairs and MUST be in glyph (GID) order.
+/// `glyphs` yields `(id, name)` pairs and MUST be in glyph (GID) order; each
+/// `or` branch preserves that order. Results are de-duplicated.
 /// `meta_of` supplies optional [`GlyphPredicateInfo`] for each glyph.
 ///
 /// Validation (`compile::validate`) has already rejected unsupported
-/// attributes, operators, and values, so evaluation trusts its input.
+/// attributes, operators, and values, so evaluation trusts its input like the
+/// rest of the compiler; a predicate that violates that invariant is a bug and
+/// panics.
+///
+/// glyphsLib emits predicate matches in *source* glyph order. We only have
+/// the GID-ordered glyph map, which equals source order in the common case
+/// but not for a source with a custom `glyphOrder` parameter that reorders
+/// glyphs relative to the source; in that case a class whose member order is
+/// observable (e.g. a parallel class-to-class substitution) could diverge.
+/// Resolving this would require threading source order through to fea-rs.
 pub(crate) fn evaluate_predicate<'a, 'b, T>(
     node: &typed::GlyphsAppPredicate,
     glyphs: impl IntoIterator<Item = (T, &'a str)>,
@@ -105,6 +127,8 @@ where
         .iter()
         .all(|t| matches!(t, typed::GlyphsAppPredicateTerm::Clause(_)))
     {
+        // Hoist each clause's operator and value out of the per-glyph loop;
+        // `value.text()` allocates, so compute it exactly once per clause.
         let clauses: Vec<CompiledClause> = terms
             .iter()
             .map(|t| match t {
@@ -234,8 +258,10 @@ impl CompiledClause {
                     Op::EndsWith(_) => got.as_deref().is_some_and(|g| g.ends_with(expected)),
                     Op::Contains(_) => got.as_deref().is_some_and(|g| g.contains(expected)),
                     Op::Like(_) => got.as_deref().is_some_and(|g| fnmatchcase(g, expected)),
-                    // Rust's `str` ordering is UTF-8 byte order, which equals
-                    // Unicode code point order (matching Python str comparison).
+                    // glyphsLib compares strings with Python's `<`/`<=`/`>`/`>=`,
+                    // i.e. lexicographic string ordering. Rust's `str` ordering
+                    // is UTF-8 byte order, which equals Unicode code point
+                    // order, matching Python for every valid string.
                     Op::Lt(_) => got.as_deref().is_some_and(|g| g < expected),
                     Op::Le(_) => got.as_deref().is_some_and(|g| g <= expected),
                     Op::Gt(_) => got.as_deref().is_some_and(|g| g > expected),
@@ -481,7 +507,11 @@ mod tests {
 
     #[test]
     fn or_preserves_clause_order_not_glyph_order() {
+        // A clause-2 match precedes a clause-1 match in glyph order. glyphsLib
+        // emits clause-1 matches first, THEN clause-2's new matches -- NOT pure
+        // glyph order. Glyph order here is [medi(0), init(1)].
         let glyphs = [(0u16, "x.medi"), (1u16, "x.init")];
+        // clause 1 = init, clause 2 = medi -> expect [init, medi], not [medi, init]
         assert_eq!(
             eval(
                 "name endswith \".init\" or name endswith \".medi\"",
@@ -493,6 +523,7 @@ mod tests {
 
     #[test]
     fn or_dedups() {
+        // a glyph matching both clauses appears once, at its first-clause position
         let glyphs = [(0u16, "ab"), (1u16, "ba")];
         assert_eq!(
             eval("name contains \"a\" or name contains \"b\"", &glyphs),
@@ -536,6 +567,8 @@ mod tests {
 
     #[test]
     fn relational_operators_are_lexicographic() {
+        // glyphsLib compares the name string with Python's relational operators,
+        // i.e. lexicographic ordering.
         let glyphs = [(0u16, "a"), (1u16, "m"), (2u16, "z")];
         assert_eq!(eval("name < \"m\"", &glyphs), vec![0]);
         assert_eq!(eval("name <= \"m\"", &glyphs), vec![0, 1]);
@@ -545,6 +578,10 @@ mod tests {
 
     #[test]
     fn quoted_boolean_word_is_a_plain_string() {
+        // glyphsLib types a *bare* value starting with yes/true/no/false as a
+        // boolean (validation rejects such unquoted values). Quoting bypasses
+        // the boolean typing and selects the named glyph, as it does in
+        // glyphsLib.
         let glyphs = [(0u16, "noon"), (1u16, "a")];
         assert_eq!(eval("name == \"noon\"", &glyphs), vec![0]);
     }
