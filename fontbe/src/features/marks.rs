@@ -1,5 +1,6 @@
 //! Generates a [FeaRsMarks] datastructure to be fed to fea-rs
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use fea_rs::{
@@ -69,6 +70,7 @@ struct MarkLookupBuilder<'a> {
     anchor_lists: BTreeMap<GlyphId16, Vec<&'a ir::Anchor>>,
     glyph_order: &'a GlyphOrder,
     static_metadata: &'a StaticMetadata,
+    sub_models: RefCell<crate::features::SubModels>,
     fea_first_pass: &'a FeaFirstPassOutput,
     // unicode names of scripts declared in FEA
     mark_glyphs: BTreeSet<GlyphId16>,
@@ -213,9 +215,10 @@ impl<'a> MarkLookupBuilder<'a> {
     ) -> Result<Self, Error> {
         let plan = ir::resolve_feature_generation(&static_metadata.misc.feature_generation);
         let gdef_classes = super::get_gdef_classes(gdef_categories, fea_first_pass, glyph_order);
+        let mut sub_models = Default::default();
         // ligature carets are part of the GDEF table, which the Gdef writer owns.
         let lig_carets = if plan.gdef {
-            get_ligature_carets(glyph_order, static_metadata, &anchors)?
+            get_ligature_carets(glyph_order, static_metadata, &mut sub_models, &anchors)?
         } else {
             Default::default()
         };
@@ -294,6 +297,7 @@ impl<'a> MarkLookupBuilder<'a> {
             anchor_lists: pruned,
             glyph_order,
             static_metadata,
+            sub_models: RefCell::new(sub_models),
             fea_first_pass,
             gdef_classes,
             mark_glyphs,
@@ -441,8 +445,12 @@ impl<'a> MarkLookupBuilder<'a> {
                 flags |= LookupFlag::USE_MARK_FILTERING_SET;
             }
             for (mark_gid, anchor) in &group.marks {
-                let anchor = resolve_anchor_once(anchor, self.static_metadata)
-                    .map_err(|e| self.convert_delta_error(e, *mark_gid))?;
+                let anchor = resolve_anchor_once(
+                    anchor,
+                    self.static_metadata,
+                    &mut self.sub_models.borrow_mut(),
+                )
+                .map_err(|e| self.convert_delta_error(e, *mark_gid))?;
                 builder.add_mark(*mark_gid, name, anchor);
             }
 
@@ -450,8 +458,12 @@ impl<'a> MarkLookupBuilder<'a> {
                 if !include_glyphs.contains(*base_gid) {
                     continue;
                 }
-                let anchor = resolve_anchor(anchor, self.static_metadata)
-                    .map_err(|e| self.convert_delta_error(e, *base_gid))?;
+                let anchor = resolve_anchor(
+                    anchor,
+                    self.static_metadata,
+                    &mut self.sub_models.borrow_mut(),
+                )
+                .map_err(|e| self.convert_delta_error(e, *base_gid))?;
                 builder.add_base(*base_gid, name, anchor);
             }
             result.push(PendingLookup::new(vec![builder], flags, filter_set));
@@ -681,14 +693,22 @@ impl<'a> MarkLookupBuilder<'a> {
             match anchor.kind {
                 AnchorKind::CursiveEntry => {
                     entry = Some(
-                        resolve_anchor_once(anchor, self.static_metadata)
-                            .map_err(|e| self.convert_delta_error(e, gid))?,
+                        resolve_anchor_once(
+                            anchor,
+                            self.static_metadata,
+                            &mut self.sub_models.borrow_mut(),
+                        )
+                        .map_err(|e| self.convert_delta_error(e, gid))?,
                     );
                 }
                 AnchorKind::CursiveExit => {
                     exit = Some(
-                        resolve_anchor_once(anchor, self.static_metadata)
-                            .map_err(|e| self.convert_delta_error(e, gid))?,
+                        resolve_anchor_once(
+                            anchor,
+                            self.static_metadata,
+                            &mut self.sub_models.borrow_mut(),
+                        )
+                        .map_err(|e| self.convert_delta_error(e, gid))?,
                     );
                 }
                 _ => (),
@@ -883,15 +903,16 @@ fn find_mark_glyphs(
 fn resolve_anchor(
     anchor: &BaseOrLigAnchors<&ir::Anchor>,
     static_metadata: &StaticMetadata,
+    sub_models: &mut crate::features::SubModels,
 ) -> Result<BaseOrLigAnchors<AnchorBuilder>, DeltaError> {
     match anchor {
         BaseOrLigAnchors::Base(anchor) => {
-            resolve_anchor_once(anchor, static_metadata).map(BaseOrLigAnchors::Base)
+            resolve_anchor_once(anchor, static_metadata, sub_models).map(BaseOrLigAnchors::Base)
         }
         BaseOrLigAnchors::Ligature(anchors) => anchors
             .iter()
             .map(|a| {
-                a.map(|a| resolve_anchor_once(a, static_metadata))
+                a.map(|a| resolve_anchor_once(a, static_metadata, sub_models))
                     .transpose()
             })
             .collect::<Result<_, _>>()
@@ -902,6 +923,7 @@ fn resolve_anchor(
 fn resolve_anchor_once(
     anchor: &ir::Anchor,
     static_metadata: &StaticMetadata,
+    sub_models: &mut crate::features::SubModels,
 ) -> Result<AnchorBuilder, DeltaError> {
     let (x_values, y_values): (Vec<_>, Vec<_>) = anchor
         .positions
@@ -916,6 +938,7 @@ fn resolve_anchor_once(
 
     let (x_default, x_deltas) = crate::features::resolve_variable_metric(
         static_metadata,
+        sub_models,
         // If I do map(|(pos, value)| (pos, value)) to destructure the tuple and
         // convert &(T, V) => (&T, &V) as the values parameter expects, then
         // clippy complains about the seemingly no-op identity map:
@@ -924,6 +947,7 @@ fn resolve_anchor_once(
     )?;
     let (y_default, y_deltas) = crate::features::resolve_variable_metric(
         static_metadata,
+        sub_models,
         y_values.iter().map(|item| (&item.0, &item.1)),
     )?;
 
@@ -945,6 +969,7 @@ fn resolve_anchor_once(
 fn get_ligature_carets(
     glyph_order: &GlyphOrder,
     static_metadata: &StaticMetadata,
+    sub_models: &mut crate::features::SubModels,
     anchors: &[&GlyphAnchors],
 ) -> Result<BTreeMap<GlyphId16, Vec<CaretValueBuilder>>, Error> {
     let mut out = BTreeMap::new();
@@ -957,7 +982,13 @@ fn get_ligature_carets(
             .anchors
             .iter()
             .filter_map(|anchor| {
-                make_caret_value(anchor, static_metadata, &glyph_anchor.glyph_name).transpose()
+                make_caret_value(
+                    anchor,
+                    static_metadata,
+                    sub_models,
+                    &glyph_anchor.glyph_name,
+                )
+                .transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
         if !carets.is_empty() {
@@ -970,6 +1001,7 @@ fn get_ligature_carets(
 fn make_caret_value(
     anchor: &ir::Anchor,
     static_metadata: &StaticMetadata,
+    sub_models: &mut crate::features::SubModels,
     glyph_name: &GlyphName,
 ) -> Result<Option<CaretValueBuilder>, Error> {
     if !matches!(anchor.kind, AnchorKind::Caret(_) | AnchorKind::VCaret(_)) {
@@ -988,6 +1020,7 @@ fn make_caret_value(
 
     let (default, mut deltas) = crate::features::resolve_variable_metric(
         static_metadata,
+        sub_models,
         values.iter().map(|item| (&item.0, &item.1)),
     )
     .map_err(|err| Error::AnchorDeltaError(glyph_name.to_owned(), err))?;

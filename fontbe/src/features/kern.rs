@@ -789,13 +789,16 @@ impl Work<Context, AnyWorkId, Error> for KerningFragmentWork {
         // now for each kerning entry, directly add a rule to a builder:
         let our_kerns = &kerning.adjustments[start..end];
 
+        let mut sub_models = Default::default();
         let mut kerns = Vec::with_capacity(our_kerns.len());
         for ((side1, side2), values) in our_kerns {
-            let (default_value, deltas) = resolve_variable_metric(&static_metadata, values.iter())
-                .map_err(|error| Error::KernDeltaError {
-                    pair: (side1.clone(), side2.clone()),
-                    error,
-                })?;
+            let (default_value, deltas) =
+                resolve_variable_metric(&static_metadata, &mut sub_models, values.iter()).map_err(
+                    |error| Error::KernDeltaError {
+                        pair: (side1.clone(), side2.clone()),
+                        error,
+                    },
+                )?;
 
             let mut value = ValueRecordBuilder::new().with_x_advance(default_value);
             // only encode deltas if they aren't all zeros

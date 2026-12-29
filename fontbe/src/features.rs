@@ -1,8 +1,7 @@
 //! Feature binary compilation.
 
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     fmt::Display,
     fs,
     path::{Path, PathBuf},
@@ -193,10 +192,14 @@ pub(crate) fn get_gdef_classes(
     })
 }
 
+/// Sparse sub-models built so far, keyed by the locations they cover.
+pub(crate) type SubModels = HashMap<BTreeSet<NormalizedLocation>, VariationModel>;
+
 //NOTE: this is basically identical to the same method on FeaVariationInfo,
 //except they have slightly different inputs?
 pub(crate) fn resolve_variable_metric<'a>(
     static_metadata: &StaticMetadata,
+    sub_models: &mut SubModels,
     values: impl Iterator<Item = (&'a NormalizedLocation, &'a OrderedFloat<f64>)>,
 ) -> Result<(i16, Vec<(VariationRegion, i16)>), DeltaError> {
     let point_seqs: HashMap<_, _> = values
@@ -216,13 +219,17 @@ pub(crate) fn resolve_variable_metric<'a>(
 
     // Try to reuse the global model, or make a new sub-model only with the locations we
     // are asked for so we can support sparseness
-    let var_model: Cow<'_, VariationModel> = if locations == global_locations {
-        Cow::Borrowed(&static_metadata.variation_model)
+    let var_model = if locations == global_locations {
+        &static_metadata.variation_model
     } else {
-        Cow::Owned(VariationModel::new(
-            locations.into_iter().cloned().collect(),
-            static_metadata.axes.axis_order(),
-        ))
+        sub_models
+            .entry(locations.into_iter().cloned().collect())
+            .or_insert_with_key(|locations| {
+                VariationModel::new(
+                    locations.iter().cloned().collect(),
+                    static_metadata.axes.axis_order(),
+                )
+            })
     };
 
     let raw_deltas: Vec<_> = var_model
