@@ -364,6 +364,7 @@ impl VariationInfo for FeaVariationInfo<'_> {
 }
 
 fn glyph_predicate_info(
+    context: &Context,
     static_metadata: &StaticMetadata,
     glyph_order: &GlyphOrder,
 ) -> Option<Arc<HashMap<GlyphId16, fea_rs::compile::GlyphPredicateInfo>>> {
@@ -380,7 +381,12 @@ fn glyph_predicate_info(
                     category: meta.category.clone(),
                     sub_category: meta.sub_category.clone(),
                     case: meta.case.clone(),
-                    unicode: meta.unicode,
+                    // UFO sources don't know the codepoints until the glyphs are read.
+                    // They are unordered here, so use the lowest if there are several.
+                    unicode: meta.unicode.or_else(|| {
+                        let glyph = context.ir.try_get_glyph(name.clone())?;
+                        glyph.codepoints.iter().min().copied()
+                    }),
                 },
             ))
         })
@@ -390,10 +396,11 @@ fn glyph_predicate_info(
 
 fn opts_with_predicate_info(
     mut opts: Opts,
+    context: &Context,
     static_metadata: &StaticMetadata,
     glyph_order: &GlyphOrder,
 ) -> Opts {
-    if let Some(info) = glyph_predicate_info(static_metadata, glyph_order) {
+    if let Some(info) = glyph_predicate_info(context, static_metadata, glyph_order) {
         opts = opts.with_glyph_predicate_info(info);
     }
     opts
@@ -407,6 +414,7 @@ impl FeatureCompilationWork {
     #[allow(clippy::too_many_arguments)]
     fn compile(
         &self,
+        context: &Context,
         static_metadata: &StaticMetadata,
         glyph_order: &GlyphOrder,
         ast: &FeaFirstPassOutput,
@@ -421,6 +429,7 @@ impl FeatureCompilationWork {
         // we've already validated the AST, so we only need to compile
         let opts = opts_with_predicate_info(
             Opts::new().compile_debg(compile_debg),
+            context,
             static_metadata,
             glyph_order,
         );
@@ -451,6 +460,7 @@ impl FeatureCompilationWork {
     #[allow(clippy::too_many_arguments)]
     fn compile_merged(
         &self,
+        context: &Context,
         static_metadata: &StaticMetadata,
         glyph_order: &GlyphOrder,
         features: &FeatureSources,
@@ -462,6 +472,7 @@ impl FeatureCompilationWork {
     ) -> Result<Compilation, Error> {
         let opts = opts_with_predicate_info(
             Opts::new().compile_debg(compile_debg),
+            context,
             static_metadata,
             glyph_order,
         );
@@ -612,6 +623,8 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
             .variant(FeWorkId::GlyphOrder)
             .variant(FeWorkId::StaticMetadata)
             .variant(FeWorkId::Features)
+            // glyph predicates can test codepoints
+            .variant(FeWorkId::ALL_GLYPHS)
             .build()
     }
 
@@ -651,6 +664,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureFirstPassWork {
 
         let opts = opts_with_predicate_info(
             Opts::new().compile_gpos(false),
+            context,
             &static_metadata,
             &glyph_order,
         );
@@ -750,6 +764,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
     fn read_access(&self) -> Access<AnyWorkId> {
         AccessBuilder::new()
             .variant(FeWorkId::GlyphOrder)
+            .variant(FeWorkId::ALL_GLYPHS)
             .variant(FeWorkId::Features)
             // every master's fea, not just the default's: they must all
             // compile, and we need to know if they disagree
@@ -788,6 +803,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
                 .map(|(_, ast)| (ast.idx, ast))
                 .collect();
             self.compile_merged(
+                context,
                 &static_metadata,
                 &glyph_order,
                 &features,
@@ -799,6 +815,7 @@ impl Work<Context, AnyWorkId, Error> for FeatureCompilationWork {
             )?
         } else {
             self.compile(
+                context,
                 &static_metadata,
                 &glyph_order,
                 &context.default_fea_ast(),

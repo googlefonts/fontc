@@ -38,6 +38,7 @@ use norad::{
     fontinfo::StyleMapStyle,
 };
 use plist::{Dictionary, Value};
+use smol_str::SmolStr;
 use write_fonts::{
     OtRound,
     read::tables::gasp::GaspRangeBehavior,
@@ -1519,23 +1520,22 @@ impl Work<Context, WorkId, Error> for StaticMetadataWork {
         }
         static_metadata.variations = variations;
 
+        // The codepoints are left out: they are in the glifs, which aren't read yet.
         let glyph_data = glyphs_reader::glyphdata::GlyphData::new(None);
         static_metadata.glyph_predicate_info = self
             .glyph_names
             .iter()
-            .filter_map(|name| {
-                let result = glyph_data.query(name.as_str(), None)?;
-                Some((
-                    name.clone(),
-                    fontir::ir::GlyphPredicateMetadata {
-                        category: Some(smol_str::SmolStr::new(result.category.to_string())),
-                        sub_category: result
-                            .subcategory
-                            .map(|s| smol_str::SmolStr::new(s.to_string())),
-                        case: result.case.map(|c| smol_str::SmolStr::new(c.to_string())),
-                        unicode: result.codepoint,
-                    },
-                ))
+            .map(|name| {
+                let metadata = glyph_data
+                    .query(name.as_str(), None)
+                    .map(|result| fontir::ir::GlyphPredicateMetadata {
+                        category: Some(SmolStr::new(result.category.to_string())),
+                        sub_category: result.subcategory.map(|s| SmolStr::new(s.to_string())),
+                        case: result.case.map(|c| SmolStr::new(c.to_string())),
+                        unicode: None,
+                    })
+                    .unwrap_or_default();
+                (name.clone(), metadata)
             })
             .collect();
 

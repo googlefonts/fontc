@@ -98,6 +98,9 @@ pub struct GlyphPredicateMetadata {
     pub category: Option<SmolStr>,
     pub sub_category: Option<SmolStr>,
     pub case: Option<SmolStr>,
+    /// The first codepoint, where the source knows it up front.
+    ///
+    /// If `None`, the codepoints of the glyph itself are used.
     pub unicode: Option<u32>,
 }
 
