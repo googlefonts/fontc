@@ -758,9 +758,12 @@ impl GlyphData {
         if category.is_none() && production_name.is_none() {
             return None;
         }
-        let (base_name, _) = self.split_glyph_suffix(name);
+        let (base_name, suffix) = self.split_glyph_suffix(name);
         let case = if name.starts_with('_') {
             None
+        } else if category == Some(Category::Letter) && is_small_cap_suffix(suffix) {
+            // like the bundled 'jacute.sc'
+            Some(Case::SmallCaps)
         } else {
             self.lookup_attributes(base_name)
                 .and_then(|attrs| attrs.case)
@@ -993,6 +996,16 @@ impl GlyphData {
         }
         Some(parts)
     }
+}
+
+/// Whether a glyph name suffix, e.g. 'sc' or 'sc.ss01', marks a small cap.
+///
+/// <https://glyphsapp.com/learn/making-small-caps>
+fn is_small_cap_suffix(suffix: Option<&str>) -> bool {
+    suffix.is_some_and(|s| {
+        s.split('.')
+            .any(|part| matches!(part, "sc" | "smcp" | "c2sc"))
+    })
 }
 
 /// The glyph name without characters that aren't allowed in AGL names, if not too long.
@@ -2010,5 +2023,24 @@ mod tests {
         assert_eq!(data.query("a", None).unwrap().case, Some(Case::Lower));
         assert_eq!(data.query("A.ss01", None).unwrap().case, Some(Case::Upper));
         assert_eq!(data.query("space", None).unwrap().case, None);
+        // small caps go by their suffix, not by the case of the base letter
+        for name in [
+            "jacute.sc",
+            "a.sc",
+            "A.sc",
+            "a.smcp",
+            "A.c2sc",
+            "a.sc.ss01",
+            "a_a.sc",
+        ] {
+            assert_eq!(
+                data.query(name, None).unwrap().case,
+                Some(Case::SmallCaps),
+                "{name}"
+            );
+        }
+        // but only letters have a case
+        assert_eq!(data.query("one.sc", None).unwrap().case, None);
+        assert_eq!(data.query("a.scx", None).unwrap().case, Some(Case::Lower));
     }
 }
